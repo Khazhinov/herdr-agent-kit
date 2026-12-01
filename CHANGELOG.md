@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.5 - 2026-12-01
+
+- Document how to prepare upstream fixes and verify publication authorization.
+- Use Codex's account reset count and the actual timestamp of session quota snapshots.
+- Allow a single quota bar to span two columns and add an opt-in Antigravity quota adapter.
+- Allow the Herdr App installer to select agents without editing the registry.
+- Reject requests to worker terminals that have returned to a shell.
+- Update the test workflow to checkout and setup-python v7.
+
 ## 0.1.4 - 2026-11-24
 
 - Document Ovis access to existing Herdr App sessions from Android over home Wi-Fi: WSL user
@@ -44,11 +53,3 @@ multiplexer is not supported.
   in its own Herdr App tab under the calling terminal (space and tab, flags, start checks, the check
   of the agent's command channel, waiting, cleanup) without the kit's code; README states that only
   herdr-core is used.
-
-## Unreleased
-
-- Document how to prepare upstream fixes and verify publication authorization.
-- Use Codex's account reset count and the actual timestamp of session quota snapshots.
-- Allow a single quota bar to span two columns and add an opt-in Antigravity quota adapter.
-- Allow the Herdr App installer to select agents without editing the registry.
-- Reject requests to worker terminals that have returned to a shell.
