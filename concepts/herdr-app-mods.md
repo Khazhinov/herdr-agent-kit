@@ -110,3 +110,22 @@ Removal: point the block back at `spaces`, delete the `agent-limits` block and t
 
 The GSD template's installer regenerates its `gsd-mission-control` layout from `main` and keeps
 blocks other installers changed or added to the sidebar, so both can be installed in either order.
+
+## Create a space in a folder and recover Bash directories
+
+Right-click a group and choose **New space here…**. The plus button also opens the native
+folder picker for local spaces and the Windows app's built-in WSL machine. For WSL the mod
+runs wslpath and checks the directory on the destination. Cancellation creates nothing.
+Other remote machines keep their standard plus action. Only a newly observed space on the
+same machine with the selected folder can join the group.
+
+A kept terminal can reopen at home after a restart. The sidebar follows its current
+directory, which may differ from the space's original folder. For interactive Bash, copy
+`herdr-app/remember-cwd.bash` to a trusted location and source it at the end of your Bash
+startup file. The top-level shell records its last non-home directory at each prompt
+under `~/.local/state/herdr-cwd/`, keyed by terminal ID and creation time. It restores only
+when starting at home. A missing Windows drive gets up to ten seconds to mount. Failure preserves the record. To forget a path, remove its
+record after closing the terminal. To disable recovery, remove the source line.
+New terminal IDs, agent sessions and other shells are outside its scope.
+
+Run `node tests/space-picker.mjs` and `bash tests/remember-cwd.sh` from the repository root.

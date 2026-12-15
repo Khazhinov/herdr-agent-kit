@@ -13,10 +13,30 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, closeOverlay, props, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { pickFolder, notify, spaces, machines, panes, run, openOverlay, closeOverlay, props, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
 
 // Groups: [{ id, name, machine, parent, folded, spaces: [space id] }], siblings in array order.
 const KEY = "space-groups";
+const REQUEST = KEY + ".pick";
+const canPick = machine => !machine || (window()?.platform === "windows" && machine === "herdr-wsl");
+
+function newSpace(machine, group = null) {
+  if (!canPick(machine)) return run("space.new", { machine });
+  // The popup closes immediately. Let the persistent sidebar own the picker.
+  setShared(REQUEST, { machine, group, time: Date.now() });
+}
+
+async function chooseFolder(machine) {
+  const path = await pickFolder({ prompt: "New space" });
+  if (!path || !machine) return path;
+  const result = await exec("wslpath", ["-u", path], { on: machine });
+  const folder = result.stdout.replace(/\r?\n$/, "");
+  if (result.code !== 0 || !/^\/(?!\/)/.test(folder) || /[\r\n]/.test(folder) ||
+      (await exec("test", ["-d", folder], { on: machine })).code !== 0)
+    throw new Error("Folder unavailable in WSL");
+  return folder;
+}
+
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 const load = () => ({ groups: (shared(KEY)?.groups ?? []).map((g) => ({ ...g, spaces: [...(g.spaces ?? [])] })) });
 const save = (s) => setShared(KEY, s);
@@ -101,6 +121,44 @@ export default class Spaces extends View {
   }
 
   checkNew(cx) {
+    const request = shared(REQUEST);
+    if (request) {
+      setShared(REQUEST, null);
+      if (Date.now() - request.time < 5000 && !this.picking && !this.placing) {
+        this.picking = true;
+        cx.spawn(async () => {
+          const { machine, group } = request;
+          try {
+            const folder = await chooseFolder(machine);
+            if (!folder) return;
+            if (group && !load().groups.some(g => g.id === group && (g.machine ?? null) === machine))
+              throw new Error("Group unavailable");
+            const before = new Set(spaces().map(s => s.id));
+            run("space.new", { machine: machine ?? "", folder, focus: true });
+            if (group) this.placing = { before, machine, folder, group, until: Date.now() + 15000 };
+          } catch (e) {
+            notify({ title: "New space", body: String(e), level: "error" });
+          } finally { this.picking = false; }
+        });
+      }
+    }
+    const p = this.placing;
+    if (p) {
+      const added = spaces().filter(s => !p.before.has(s.id) &&
+        (s.machine ?? null) === p.machine && s.folder === p.folder);
+      if (added.length === 1 && Date.now() < p.until) {
+        this.placing = null;
+        this.edit(state => {
+          const group = state.groups.find(g => g.id === p.group);
+          if (!group || state.groups.some(g => g.spaces.includes(added[0].id))) return;
+          group.spaces.push(added[0].id);
+          group.folded = false;
+        });
+      } else if (Date.now() >= p.until || added.length > 1) {
+        this.placing = null;
+        notify({ title: "Could not identify new space for group", level: "warning" });
+      }
+    }
     const now = Date.now();
     const sp = spaces();
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
@@ -363,12 +421,12 @@ export default class Spaces extends View {
               .on_click((_e, cx) => { cx.stop_propagation(); this.reconnect(machine, cx); })
               .child(repair?.busy ? "Connecting…" : "Connect"))))
           .when(connected, el => el.child(div().id(`machine-add-${m ?? "local"}`).flex_none().px(4).rounded(4).hover(s => s.bg(t.hover).text_color(t.foreground))
-            .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); }).child("+")))
+            .on_click((_e, cx) => { cx.stop_propagation(); newSpace(m); }).child("+")))
           .child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
           .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()));
       const empty = h_flex().id(`machine-new-${m ?? "local"}`).h(28).flex_none().px(8).gap(7).items_center().rounded(7)
         .text_size(12).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
-        .on_click(() => run("space.new", { machine: m ?? "" }))
+        .on_click(() => newSpace(m))
         .child(svg("mods/workspace-chrome/plus.svg").size(12)).when(!collapsed, el => el.child("New space there"));
       if (!collapsed && rebuilt) return [head];
       return [head, ...(folded ? [] : mine.length || kids(load(), null, m).length ? draw(mine, m) : [loading(m) ? loadingRow(m) : empty])];
@@ -634,6 +692,7 @@ export default class Spaces extends View {
     const g = load().groups.find((x) => x.id === id);
     const dialog = (dialog) => () => openOverlay({ mod: "space-groups", kind: "dialog", width: 380, props: { dialog } });
     return !g ? [] : [
+      ...(canPick(g.machine) ? [["New space here…", "plus", () => newSpace(g.machine ?? null, id)]] : []),
       ["Rename…", "square-pen", dialog({ action: "rename", id })],
       ["New subgroup…", "folder-plus", dialog({ action: "new", machine: g.machine ?? null, parent: id })],
       // Its spaces and subgroups go to its parent; the spaces themselves are untouched.
@@ -723,7 +782,7 @@ export default class Spaces extends View {
           .child(div().id("group-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
             .tooltip("New group").on_click(() => this.newGroup()).child(svg("mods/workspace-chrome/folder-plus.svg").size(14))))
         .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
+          .on_click(() => newSpace(sp.find(s => s.active)?.machine ?? null)).child(svg("mods/workspace-chrome/plus.svg").size(14))))
       .child(v_flex().flex_1().min_h(0).px(8).pb(14).overflow_y_scrollbar().mode("always")
         .on_mouse_up("left", (_e, cx) => { this.drag = null; this.over = null; cx.notify(); })
         .children(this.grouped(t, collapsed))
