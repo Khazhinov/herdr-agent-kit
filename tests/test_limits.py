@@ -687,7 +687,6 @@ console.log(JSON.stringify(input.windows.map((window) => {
             '[limits.antigravity]\n'
             'agy_command = ["agy", "usage", "--json"]\n'
             'flow_command = ["gflow", "credits", "user", "--profile", "default", "--json"]\n'
-            'flow_budget = 25000\n'
         )
         agy_json = json.dumps({
             "command": {"name": "usage", "data": {"groups": [
@@ -719,10 +718,8 @@ console.log(JSON.stringify(input.windows.map((window) => {
         self.assertEqual([w["name"] for w in agent["rows"][0]["windows"]], ["5h", "7d"])
         self.assertEqual(agent["rows"][0]["windows"][0]["used"], 4.0)
         self.assertEqual(agent["rows"][1]["windows"][1]["used"], 10.0)
-        flow_win = agent["rows"][2]["windows"][0]
-        self.assertEqual(flow_win["name"], "credits")
-        self.assertEqual(flow_win["used"], 59.8)
-        self.assertEqual(flow_win["detail"], "10,050 / 25,000 credits left")
+        self.assertEqual(agent["rows"][2]["windows"], [])
+        self.assertEqual(agent["rows"][2]["text"], "10 050 credits")
         self.assertEqual(out_cached["agents"][0]["rows"], agent["rows"])
 
     @unittest.skipUnless(limits.shutil.which("node"), "Node is needed to execute the mod layout regression")
@@ -741,9 +738,9 @@ view.mark = draw;
 view.width = 420;
 view.data = {agents: [
   {id: "codex", windows: [{name: "7d", used: 82}]},
-  {id: "antigravity", windows: [{}, {}, {}], rows: [
+  {id: "antigravity", windows: [{}, {}], rows: [
     {label: "Gem", windows: [{name: "5h", used: 4}, {name: "7d", used: 2}]},
-    {label: "Flow", windows: [{name: "credits", used: 60, detail: "10,050 / 25,000 credits left"}]},
+    {label: "Flow", windows: [], text: "10 050 credits"},
   ]},
 ]};
 const widths = [];
@@ -753,11 +750,10 @@ console.log(JSON.stringify({widths}));
 '''
         result = limits.subprocess.run(["node", "-e", script], input=source, text=True, capture_output=True, check=True)
         widths = json.loads(result.stdout)["widths"]
-        codex_w, gem1_w, gem2_w, flow_w = widths
+        codex_w, gem1_w, gem2_w = widths
         self.assertGreater(gem1_w, 130)
         self.assertEqual(gem1_w, gem2_w)
-        self.assertGreater(codex_w, 300)
-        self.assertGreater(flow_w, 300)
+        self.assertEqual(codex_w, gem1_w + gem2_w + 8)
 
     @unittest.skipUnless(limits.shutil.which("node"), "Node is needed to execute the mod layout regression")
     def test_single_window_spans_two_columns_and_countdown_carries(self):

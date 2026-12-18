@@ -544,7 +544,8 @@ def _antigravity_flow_row(settings, now):
         return None, None, None
     path = CACHE / "limits" / "antigravity-flow.json"
     cached = _read_cache(path)
-    if now - cached.get("attempted", 0) >= FLOW_EVERY:
+    want_budget = settings.get("flow_budget")
+    if not cached.get("row") or cached.get("budget") != want_budget or now - cached.get("attempted", 0) >= FLOW_EVERY:
         env = {**os.environ, "GFLOW_CLI_BROWSER_VISIBILITY": "headless", "GFLOW_CLI_HEADLESS": "true"}
         try:
             result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, env=env)
@@ -564,15 +565,20 @@ def _antigravity_flow_row(settings, now):
             credits_left = int(round(float(credits_left)))
             cfg_budget = settings.get("flow_budget")
             raw_budget = sub_credits if isinstance(sub_credits, (int, float)) and not isinstance(sub_credits, bool) and sub_credits > 0 else cfg_budget
-            budget = int(round(float(raw_budget))) if isinstance(raw_budget, (int, float)) and not isinstance(raw_budget, bool) and raw_budget > 0 else 25000
-            effective_budget = max(budget, credits_left, 1)
-            used = max(0.0, min(100.0, (1.0 - credits_left / effective_budget) * 100.0))
-            win = window("credits", used, None)
-            win["detail"] = f"{credits_left:,} / {effective_budget:,} credits left"
-            cached = {"seen": now, "row": {"label": "Flow", "windows": [win]}, "error": None}
+            spaced = f"{credits_left:,}".replace(",", " ")
+            if isinstance(raw_budget, (int, float)) and not isinstance(raw_budget, bool) and raw_budget > 0:
+                effective_budget = max(int(round(float(raw_budget))), credits_left, 1)
+                used = max(0.0, min(100.0, (1.0 - credits_left / effective_budget) * 100.0))
+                win = window("credits", used, None)
+                win["detail"] = f"{spaced} / {effective_budget:,} credits left"
+                row = {"label": "Flow", "windows": [win]}
+            else:
+                row = {"label": "Flow", "windows": [], "text": f"{spaced} credits", "detail": f"Flow balance: {spaced} credits"}
+            cached = {"seen": now, "row": row, "error": None}
         except Exception as e:
             cached["error"] = f"Flow credits: {e}"
         cached["attempted"] = now
+        cached["budget"] = want_budget
         _write_cache(path, cached)
     return cached.get("row"), cached.get("seen"), cached.get("error")
 
@@ -662,7 +668,12 @@ def collect(now=None, agents_override=None):
                     for w in r.get("windows", []):
                         gone = bool(w["resets_at"] and w["resets_at"] <= now)
                         rw.append({**w, "used": None if gone else w["used"], "reset": gone})
-                    norm_rows.append({"label": r.get("label", ""), "windows": rw})
+                    nr = {"label": r.get("label", ""), "windows": rw}
+                    if r.get("text"):
+                        nr["text"] = r["text"]
+                    if r.get("detail"):
+                        nr["detail"] = r["detail"]
+                    norm_rows.append(nr)
                 entry["rows"] = norm_rows
         agents.append(entry)
     return {"now": now, "show": cfg.get("show", "used"), "agents": agents}
