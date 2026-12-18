@@ -59,22 +59,23 @@ spaces сохраняют свои номера.
 
 Если у агента одно окно расхода, его индикатор занимает первые две колонки лимитов.
 
-Antigravity включается отдельно. В [документации Google](https://antigravity.google/docs/cli/commands/usage)
-описана интерактивная панель `/usage`. Для автоматического опроса набор запускает указанную вами
-команду с тайм-аутом 10 секунд. Приведённый формат JSON определяет интерфейс адаптера набора.
+Antigravity включается отдельно. Если указать `[limits] agents = ["codex", "antigravity"]` без
+своей команды `command`, `limits.py` запускает `agy usage --json` (кэш 60 с) и выводит единый блок
+Antigravity с подстроками (`Gem` для Gemini 5h/7d, `3P` для Claude/GPT 5h/7d). Дополнительно можно
+задать `flow_command` (кэш 300 с, headless-режим) и `flow_budget`, чтобы в этом же блоке
+отображалась полоса кредитов `Flow` с точным остатком в подсказке при наведении:
 
 ```toml
 [limits]
 agents = ["codex", "antigravity"]
 
 [limits.antigravity]
-command = ["/absolute/path/to/antigravity-quota-reader"]
+flow_command = ["/absolute/path/to/gflow", "credits", "user", "--profile", "default", "--json"]
+flow_budget = 25000
 ```
 
-Команда печатает `{"quotas":[{"model":"Example","remaining_percent":70,"reset_at":"2026-12-01T12:00:00Z"}]}`.
-Допустимы проценты от 0 до 100. Если время сброса неизвестно, пропустите `reset_at`. В остальных
-случаях укажите часовой пояс. Каждая запись образует окно модели. Используйте команду, которая
-только читает квоты вашей установки. Адаптер ещё не проверен с работающей установкой Antigravity.
+Пользовательская команда `[limits.antigravity] command = [...]` по-прежнему поддерживается
+(тайм-аут 10 с, формат `{"quotas":[{"model":"Example","remaining_percent":70,"reset_at":"2026-12-01T12:00:00Z"}]}`).
 Переопределение `[limits.commands]` также поддерживает стандартный формат окон набора.
 
 Встроенные источники:

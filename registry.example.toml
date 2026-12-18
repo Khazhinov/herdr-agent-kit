@@ -57,6 +57,8 @@ show = "used"
 # [limits.commands]
 # cursor = ["/absolute/path/to/cursor-limits"]
 
-# Antigravity opt-in: supply a local reader for model quotas (see concepts/herdr-app-mods.md).
+# Antigravity opt-in: built-in `agy usage --json` (Gem + 3P rows, cached 60s), optional Flow credits,
+# or supply a custom `command` reader (see concepts/herdr-app-mods.md).
 # [limits.antigravity]
-# command = ["/absolute/path/to/antigravity-quota-reader"]
+# flow_command = ["/absolute/path/to/gflow", "credits", "user", "--profile", "default", "--json"]
+# flow_budget = 25000

@@ -126,6 +126,7 @@ export default class AgentLimits extends View {
     const tip = (!known ? `${w.name}: renewed since the last reading`
       : `${w.name}: ${Math.round(w.used)}% used, ${Math.round(100 - w.used)}% left`)
       + (at ? `\nresets ${full(at)} (in ${span(at - now)})` : "")
+      + (w.detail ? `\n${w.detail}` : "")
       + (breakdown ? `\n${breakdown}` : "");
     return v_flex().id(key).w(width).flex_none().gap(4).tooltip(tip)
       .child(h_flex().gap(4).text_size(10.5).items_center()
@@ -160,15 +161,34 @@ export default class AgentLimits extends View {
           .when(a.windows.length > 0, (el) => el.child(div().h_full().rounded(2).bg(this.tone(t, top)).w(Math.max(2, (30 * Math.min(100, v)) / 100)))));
     }
     // Every row uses the same columns (`cols`), so cells line up with or without resets.
-    const { named, lead, slot, width, singleWidth } = cols;
+    const { lead, slot, available, width, singleWidth } = cols;
     const resets = a.resets?.available ?? 0;
     const rtip = `${resets} limit reset${resets === 1 ? "" : "s"} to spend`
       + (a.resets?.expires_at ? `, the first expires ${full(a.resets.expires_at)}` : "");
+    if (a.rows && a.rows.length > 0) {
+      const subAvail = Math.max(0, available - 8 - 36);
+      return h_flex().id(`limit-${a.id}`).flex_none().px(8).py(2).gap(8).items_center().rounded(8)
+        .when(Boolean(stale), (el) => el.opacity(0.55))
+        .child(h_flex().id(`limit-name-${a.id}`).w(lead).flex_none().items_center().tooltip(tip)
+          .child(this.mark(a, t)))
+        .when(slot > 0, (el) => el.child(h_flex().id(`limit-resets-${a.id}`).w(slot - 8).flex_none().gap(2).items_center().text_size(10.5).text_color(t.dim)
+          .when(resets > 0, (el) => el.tooltip(rtip)
+            .child(svg("mods/agent-limits/reset.svg").size(11).text_color(t.dim))
+            .child(div().child(String(resets))))))
+        .child(v_flex().flex_1().min_w(0).gap(2).children(a.rows.map((r, ri) => {
+          const m = r.windows.length;
+          const cellW = m <= 1 ? subAvail : Math.max(0, Math.floor((subAvail - 8 * (m - 1)) / m));
+          return h_flex().id(`limit-${a.id}-r${ri}`).h(26).flex_none().gap(6).items_center()
+            .child(div().w(30).flex_none().truncate().text_size(10.5).text_color(t.dim).child(r.label))
+            .child(h_flex().gap(8).items_center().children(
+              r.windows.map((w, wi) => this.cell(w, now, t, `limit-${a.id}-r${ri}-${wi}`, show, cellW)),
+            ));
+        })));
+    }
     return h_flex().id(`limit-${a.id}`).h(30).flex_none().px(8).gap(8).items_center().rounded(8)
       .when(Boolean(stale), (el) => el.opacity(0.55))
-      .child(h_flex().id(`limit-name-${a.id}`).w(lead).flex_none().gap(8).items_center().tooltip(tip)
-        .child(this.mark(a, t))
-        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).when(named, (el) => el.child(name))))
+      .child(h_flex().id(`limit-name-${a.id}`).w(lead).flex_none().items_center().tooltip(tip)
+        .child(this.mark(a, t)))
       .when(slot > 0, (el) => el.child(h_flex().id(`limit-resets-${a.id}`).w(slot - 8).flex_none().gap(2).items_center().text_size(10.5).text_color(t.dim)
         .when(resets > 0, (el) => el.tooltip(rtip)
           .child(svg("mods/agent-limits/reset.svg").size(11).text_color(t.dim))
@@ -182,15 +202,14 @@ export default class AgentLimits extends View {
     const rail = this.width < 160;
     const now = Math.floor(Date.now() / 1000);
     const agents = this.data?.agents ?? [];
-    // Shared columns: icon and name, a slot for the resets count if any agent has one, cells.
-    const named = this.width >= 280;
+    // Shared columns: icon, a slot for the resets count if any agent has one, full-width cells.
     const slot = agents.some((a) => a.resets?.available) ? 30 : 0;
-    const lead = (named ? 72 : 14) + slot;
-    const n = Math.max(2, ...agents.map((a) => a.windows.length));
+    const lead = 14 + slot;
+    const n = Math.max(2, ...agents.map((a) => (a.rows?.length ? Math.max(1, ...a.rows.map((r) => r.windows.length)) : a.windows.length)));
     const available = Math.max(0, this.width - 32 - lead);
-    const width = Math.max(0, Math.min(130, Math.floor((available - 8 * n) / n)));
-    const singleWidth = Math.min(available - 8, 2 * width + 8);
-    const cols = { named, lead: lead - slot, slot, width, singleWidth };
+    const width = Math.max(0, Math.floor((available - 8 * n) / n));
+    const singleWidth = 2 * width + 8;
+    const cols = { lead: lead - slot, slot, available, width, singleWidth };
     return v_flex().id("root").size_full().min_h(0).bg(t.chrome).pb(6)
       .on_size_change((size, cx) => { if (Math.abs(size.width - this.width) > 1) { this.width = size.width; cx.notify(); } })
       .child(h_flex().id("limits-head").h(rail ? 14 : 28).flex_none().pl(rail ? 0 : 16).pr(rail ? 0 : 10).items_center().text_size(11.5).text_color(t.dim)

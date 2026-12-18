@@ -114,11 +114,19 @@ def main(argv):
     home, app, app_hc = app_home()
     src = KIT / "herdr-app"
     on = machine(app_hc)
-    agents = args.agents or limits.config().get("agents", ["claude", "codex"])
+    cfg = limits.config()
+    agents = args.agents or cfg.get("agents", ["claude", "codex"])
     collector = ["python3", str(KIT / "limits.py")]
     if args.agents:
         collector.extend(["--agents", *agents])
-    height = 28 + 30 * len(agents) + 6
+    rows_px = 0
+    for aid in agents:
+        if aid == "antigravity" and "command" not in (cfg.get("antigravity") or {}):
+            sub_rows = 2 + (1 if (cfg.get("antigravity") or {}).get("flow_command") else 0)
+            rows_px += sub_rows * 28 + 4
+        else:
+            rows_px += 30
+    height = 28 + rows_px + 6
     print(f"app home: {home}\nmachine: {on or 'this one'}")
     print(f"agent-limits: {', '.join(agents)} ({height} px)")
     if not dry:

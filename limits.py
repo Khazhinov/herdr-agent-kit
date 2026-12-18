@@ -473,36 +473,153 @@ def command(argv, now):
             "windows": [window(w["name"], w["used"], w.get("resets_at")) for w in data.get("windows", [])]}, None
 
 
+ANTIGRAVITY_EVERY = 60
+FLOW_EVERY = 300
+
+
+def _read_cache(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_cache(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload))
+    tmp.replace(path)
+
+
+def _antigravity_agy_rows(settings, now):
+    path = CACHE / "limits" / "antigravity-agy.json"
+    cached = _read_cache(path)
+    if not cached.get("rows") or now - cached.get("attempted", 0) >= ANTIGRAVITY_EVERY:
+        agy_bin = settings.get("agy_command") if isinstance(settings, dict) else None
+        if isinstance(agy_bin, list) and agy_bin and all(isinstance(a, str) for a in agy_bin):
+            argv = agy_bin
+        else:
+            found = shutil.which("agy") or str(Path.home() / ".local" / "bin" / "agy")
+            argv = [found, "usage", "--json"]
+        try:
+            result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+            if result.returncode:
+                raise RuntimeError(f"agy usage exited with status {result.returncode}")
+            groups = json.loads(result.stdout).get("command", {}).get("data", {}).get("groups", [])
+            rows = []
+            order = {"5h": 0, "weekly": 1}
+            for group in groups:
+                gname = str(group.get("name") or "")
+                label = "Gem" if "gemini" in gname.lower() else "3P"
+                buckets = sorted(group.get("buckets", []), key=lambda b: order.get(b.get("window", ""), 99))
+                wins = []
+                for b in buckets:
+                    frac = b.get("remaining_fraction")
+                    if frac is None or isinstance(frac, bool) or not isinstance(frac, (int, float)) or not math.isfinite(frac):
+                        continue
+                    rem = max(0.0, min(100.0, float(frac) * 100.0))
+                    win_name = "7d" if b.get("window") == "weekly" else (b.get("window") or b.get("id") or "quota")
+                    reset = b.get("reset_time")
+                    resets_at = None
+                    if reset:
+                        dt = datetime.fromisoformat(reset.replace("Z", "+00:00"))
+                        if dt.tzinfo is not None:
+                            resets_at = dt.timestamp()
+                    wins.append(window(win_name, 100.0 - rem, resets_at))
+                if wins:
+                    rows.append({"label": label, "windows": wins})
+            if not rows:
+                raise ValueError("agy usage returned no quota groups")
+            cached = {"seen": now, "rows": rows, "error": None}
+        except Exception as e:
+            cached["error"] = f"Antigravity quota: {e}"
+        cached["attempted"] = now
+        _write_cache(path, cached)
+    return cached.get("rows") or [], cached.get("seen"), cached.get("error")
+
+
+def _antigravity_flow_row(settings, now):
+    argv = settings.get("flow_command") if isinstance(settings, dict) else None
+    if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv):
+        return None, None, None
+    path = CACHE / "limits" / "antigravity-flow.json"
+    cached = _read_cache(path)
+    if now - cached.get("attempted", 0) >= FLOW_EVERY:
+        env = {**os.environ, "GFLOW_CLI_BROWSER_VISIBILITY": "headless", "GFLOW_CLI_HEADLESS": "true"}
+        try:
+            result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, env=env)
+            if result.returncode:
+                raise RuntimeError(f"Flow credits command exited with status {result.returncode}")
+            data = json.loads(result.stdout)
+            credits_left = data.get("credits")
+            sub_credits = data.get("subscription_credits")
+            if credits_left is None and isinstance(data.get("profiles"), list):
+                for prof in data["profiles"]:
+                    if isinstance(prof, dict) and prof.get("credits") is not None:
+                        credits_left = prof["credits"]
+                        sub_credits = prof.get("subscription_credits")
+                        break
+            if credits_left is None or isinstance(credits_left, bool) or not isinstance(credits_left, (int, float)):
+                raise ValueError("Flow credits command returned no credit balance")
+            credits_left = int(round(float(credits_left)))
+            cfg_budget = settings.get("flow_budget")
+            raw_budget = sub_credits if isinstance(sub_credits, (int, float)) and not isinstance(sub_credits, bool) and sub_credits > 0 else cfg_budget
+            budget = int(round(float(raw_budget))) if isinstance(raw_budget, (int, float)) and not isinstance(raw_budget, bool) and raw_budget > 0 else 25000
+            effective_budget = max(budget, credits_left, 1)
+            used = max(0.0, min(100.0, (1.0 - credits_left / effective_budget) * 100.0))
+            win = window("credits", used, None)
+            win["detail"] = f"{credits_left:,} / {effective_budget:,} credits left"
+            cached = {"seen": now, "row": {"label": "Flow", "windows": [win]}, "error": None}
+        except Exception as e:
+            cached["error"] = f"Flow credits: {e}"
+        cached["attempted"] = now
+        _write_cache(path, cached)
+    return cached.get("row"), cached.get("seen"), cached.get("error")
+
+
 def antigravity(settings, now):
     argv = settings.get("command") if isinstance(settings, dict) else None
-    if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv):
-        return None, "configure [limits.antigravity] command"
-    try:
-        result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None, "Antigravity quota command failed to run"
-    if result.returncode:
-        return None, f"Antigravity quota command exited with status {result.returncode}"
-    try:
-        windows = []
-        for quota in json.loads(result.stdout)["quotas"]:
-            model = quota["model"]
-            remaining = quota["remaining_percent"]
-            if not isinstance(model, str) or not model.strip() or isinstance(remaining, bool) \
-                    or not isinstance(remaining, (int, float)) or not math.isfinite(remaining) or not 0 <= remaining <= 100:
-                raise ValueError()
-            reset = quota.get("reset_at")
-            if reset is not None:
-                reset = datetime.fromisoformat(reset)
-                if reset.tzinfo is None:
+    if argv is not None:
+        if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv):
+            return None, "configure [limits.antigravity] command"
+        try:
+            result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return None, "Antigravity quota command failed to run"
+        if result.returncode:
+            return None, f"Antigravity quota command exited with status {result.returncode}"
+        try:
+            windows = []
+            for quota in json.loads(result.stdout)["quotas"]:
+                model = quota["model"]
+                remaining = quota["remaining_percent"]
+                if not isinstance(model, str) or not model.strip() or isinstance(remaining, bool) \
+                        or not isinstance(remaining, (int, float)) or not math.isfinite(remaining) or not 0 <= remaining <= 100:
                     raise ValueError()
-                reset = reset.timestamp()
-            windows.append(window(model, 100 - remaining, reset))
-        if not windows:
-            return None, "Antigravity quota command returned no model quotas"
-    except (TypeError, ValueError, KeyError, AttributeError, OverflowError, OSError):
-        return None, "Antigravity quota command returned invalid data"
-    return {"seen": now, "windows": windows}, None
+                reset = quota.get("reset_at")
+                if reset is not None:
+                    reset = datetime.fromisoformat(reset)
+                    if reset.tzinfo is None:
+                        raise ValueError()
+                    reset = reset.timestamp()
+                windows.append(window(model, 100 - remaining, reset))
+            if not windows:
+                return None, "Antigravity quota command returned no model quotas"
+        except (TypeError, ValueError, KeyError, AttributeError, OverflowError, OSError):
+            return None, "Antigravity quota command returned invalid data"
+        return {"seen": now, "windows": windows}, None
+
+    rows, agy_seen, agy_err = _antigravity_agy_rows(settings or {}, now)
+    flow_row, flow_seen, flow_err = _antigravity_flow_row(settings or {}, now)
+    all_rows = list(rows)
+    if flow_row:
+        all_rows.append(flow_row)
+    flat = [w for r in all_rows for w in r["windows"]]
+    errors = [e for e in (agy_err, flow_err) if e]
+    seen_vals = [s for s in (agy_seen, flow_seen) if s]
+    if not flat:
+        return None, "; ".join(errors) if errors else "configure [limits.antigravity]"
+    return {"seen": max(seen_vals) if seen_vals else now, "windows": flat, "rows": all_rows}, ("; ".join(errors) if errors else None)
 
 
 BUILTIN = {"claude": claude, "codex": codex, "kimi": kimi}
@@ -538,6 +655,15 @@ def collect(now=None, agents_override=None):
             for w in data["windows"]:
                 gone = bool(w["resets_at"] and w["resets_at"] <= now)
                 entry["windows"].append({**w, "used": None if gone else w["used"], "reset": gone})
+            if data.get("rows"):
+                norm_rows = []
+                for r in data["rows"]:
+                    rw = []
+                    for w in r.get("windows", []):
+                        gone = bool(w["resets_at"] and w["resets_at"] <= now)
+                        rw.append({**w, "used": None if gone else w["used"], "reset": gone})
+                    norm_rows.append({"label": r.get("label", ""), "windows": rw})
+                entry["rows"] = norm_rows
         agents.append(entry)
     return {"now": now, "show": cfg.get("show", "used"), "agents": agents}
 

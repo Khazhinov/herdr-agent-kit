@@ -681,6 +681,84 @@ console.log(JSON.stringify(input.windows.map((window) => {
         ])
         self.assertEqual(command.call_args.args[0], ["quota-reader"])
 
+    def test_antigravity_builtin_agy_and_flow_rows(self):
+        self.reg.write_text(
+            '[limits]\nagents = ["antigravity"]\n'
+            '[limits.antigravity]\n'
+            'agy_command = ["agy", "usage", "--json"]\n'
+            'flow_command = ["gflow", "credits", "user", "--profile", "default", "--json"]\n'
+            'flow_budget = 25000\n'
+        )
+        agy_json = json.dumps({
+            "command": {"name": "usage", "data": {"groups": [
+                {"name": "Gemini Models", "buckets": [
+                    {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.98, "reset_time": "1970-01-08T00:00:00Z"},
+                    {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.96, "reset_time": "1970-01-01T05:00:00Z"},
+                ]},
+                {"name": "Claude and GPT models", "buckets": [
+                    {"id": "3p-5h", "window": "5h", "remaining_fraction": 1.0},
+                    {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.9},
+                ]},
+            ]}}
+        })
+        flow_json = json.dumps({"status": "ok", "credits": 10050, "subscription_credits": None})
+
+        def fake_run(argv, **kwargs):
+            if argv[0] == "agy":
+                return limits.subprocess.CompletedProcess(argv, 0, agy_json, "")
+            return limits.subprocess.CompletedProcess(argv, 0, flow_json, "")
+
+        with mock.patch.object(limits, "CACHE", self.tmp / "cache"), \
+                mock.patch.object(limits.subprocess, "run", side_effect=fake_run) as run_mock:
+            out = limits.collect(now=1000, agents_override=["antigravity"])
+            out_cached = limits.collect(now=1010, agents_override=["antigravity"])
+        self.assertEqual(run_mock.call_count, 2)
+        agent = out["agents"][0]
+        self.assertIsNone(agent["error"])
+        self.assertEqual([r["label"] for r in agent["rows"]], ["Gem", "3P", "Flow"])
+        self.assertEqual([w["name"] for w in agent["rows"][0]["windows"]], ["5h", "7d"])
+        self.assertEqual(agent["rows"][0]["windows"][0]["used"], 4.0)
+        self.assertEqual(agent["rows"][1]["windows"][1]["used"], 10.0)
+        flow_win = agent["rows"][2]["windows"][0]
+        self.assertEqual(flow_win["name"], "credits")
+        self.assertEqual(flow_win["used"], 59.8)
+        self.assertEqual(flow_win["detail"], "10,050 / 25,000 credits left")
+        self.assertEqual(out_cached["agents"][0]["rows"], agent["rows"])
+
+    @unittest.skipUnless(limits.shutil.which("node"), "Node is needed to execute the mod layout regression")
+    def test_wide_layout_stretches_and_renders_grouped_rows(self):
+        source = (limits.HUB / "herdr-app/agent-limits/main.js").read_text()
+        source = "\n".join(line for line in source.splitlines() if not line.startswith("import "))
+        script = r'''const source = require("node:fs").readFileSync(0, "utf8");
+class View {}
+const element = new Proxy({}, {get: () => () => element});
+const draw = () => element;
+const AgentLimits = new Function("View", "v_flex", "h_flex", "div", "theme",
+  source.replace("export default", "") + "\nreturn {AgentLimits};");
+const {AgentLimits: Mod} = AgentLimits(View, draw, draw, draw, () => ({}));
+const view = new Mod();
+view.mark = draw;
+view.width = 420;
+view.data = {agents: [
+  {id: "codex", windows: [{name: "7d", used: 82}]},
+  {id: "antigravity", windows: [{}, {}, {}], rows: [
+    {label: "Gem", windows: [{name: "5h", used: 4}, {name: "7d", used: 2}]},
+    {label: "Flow", windows: [{name: "credits", used: 60, detail: "10,050 / 25,000 credits left"}]},
+  ]},
+]};
+const widths = [];
+view.cell = (...args) => widths.push(args.at(-1));
+view.render();
+console.log(JSON.stringify({widths}));
+'''
+        result = limits.subprocess.run(["node", "-e", script], input=source, text=True, capture_output=True, check=True)
+        widths = json.loads(result.stdout)["widths"]
+        codex_w, gem1_w, gem2_w, flow_w = widths
+        self.assertGreater(gem1_w, 130)
+        self.assertEqual(gem1_w, gem2_w)
+        self.assertGreater(codex_w, 300)
+        self.assertGreater(flow_w, 300)
+
     @unittest.skipUnless(limits.shutil.which("node"), "Node is needed to execute the mod layout regression")
     def test_single_window_spans_two_columns_and_countdown_carries(self):
         source = (limits.HUB / "herdr-app/agent-limits/main.js").read_text()

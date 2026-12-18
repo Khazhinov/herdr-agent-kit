@@ -56,23 +56,24 @@ herdr machine (`source.json`, written by the installer). Settings are `[limits]`
 
 With one usage window, its bar spans the first two usage columns.
 
-Antigravity is opt-in. Google's [CLI documentation](https://antigravity.google/docs/cli/commands/usage)
-describes the interactive `/usage` panel. For automated polling, the kit runs a command you supply,
-with a 10 s timeout. The following JSON shape is the kit's adapter contract.
+Antigravity is opt-in. With `[limits] agents = ["codex", "antigravity"]` and no custom `command`,
+`limits.py` runs `agy usage --json` (cached for 60 s) and renders a single Antigravity block with
+grouped sub-rows (`Gem` for Gemini 5h/7d, `3P` for Claude/GPT 5h/7d). Optionally add `flow_command`
+(cached for 300 s, headless env set) and `flow_budget` to show a `Flow` credits bar inside the same
+Antigravity block with remaining credits in the tooltip:
 
 ```toml
 [limits]
 agents = ["codex", "antigravity"]
 
 [limits.antigravity]
-command = ["/absolute/path/to/antigravity-quota-reader"]
+flow_command = ["/absolute/path/to/gflow", "credits", "user", "--profile", "default", "--json"]
+flow_budget = 25000
 ```
 
-The command prints `{"quotas":[{"model":"Example","remaining_percent":70,"reset_at":"2026-12-01T12:00:00Z"}]}`.
-Use percentages from 0 to 100. Omit `reset_at` when unavailable, otherwise include a timezone in
-the timestamp. Each entry becomes one model window. Supply a read-only command for your installation.
-A live Antigravity installation has yet to be verified with this adapter. The generic
-`[limits.commands]` override also accepts the kit's standard window format.
+A custom `[limits.antigravity] command = [...]` override is still supported (10 s timeout, printing
+`{"quotas":[{"model":"Example","remaining_percent":70,"reset_at":"2026-12-01T12:00:00Z"}]}`).
+The generic `[limits.commands]` override also accepts the kit's standard window format.
 
 Built-in sources:
 
