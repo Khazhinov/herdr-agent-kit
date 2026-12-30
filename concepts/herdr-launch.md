@@ -153,8 +153,8 @@ affect every terminal: run them only when the person asks.
 
 | Item | Worker `tool-<module>` | Watcher `w-<module>-<task>` (`--async`) |
 |---|---|---|
-| Parent | none (`--no-parent`): the worker is shared between callers and persistent | the caller (`--parent`), so `hc wait --children any` sees its end |
+| Parent | none (`--no-parent`): the worker can finish an asynchronous call independently | the caller (`--parent`), so `hc wait --children any` sees its end |
 | Space label | set after the start (`hc label`), the space chosen as in section 2 | none |
-| Removal | stays after the call; closing its tab ends it | `--rm`: removed right after it exits |
+| Removal | after the final turn. Use `--keep-open` between revisions | `--rm`: removed right after it exits |
 
 GSD projects of herdr-gsd-template start agents only through `scripts/orch.py`.

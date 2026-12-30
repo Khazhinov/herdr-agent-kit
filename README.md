@@ -60,6 +60,13 @@ with an empty `local/`.
 7. Link projects: `./tool_ask.py link /path/to/project <module>...` (see
    [concepts/linked-projects.md](concepts/linked-projects.md)).
 
+## Worker lifetime
+
+`ask` and `call` close the workers they start when the answer is saved and the turn ends.
+For revisions, add `--keep-open` to intermediate calls from the same terminal. Use the same
+module and profile without that flag for the last call. For `--async`, collect the answer
+with `wait` or `result`. See [cleanup and exceptions](concepts/herdr-calls.md).
+
 ## Environment
 
 | Variable | Default | Old name, still read |

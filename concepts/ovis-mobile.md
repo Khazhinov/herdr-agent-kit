@@ -2,14 +2,14 @@
 
 English | [Русский](ovis-mobile.ru.md)
 
-[Ovis](https://github.com/devswha/ovis) opens the existing spaces, tabs and agent terminals of
-Herdr App. This setup uses the Linux server from Ovis 0.5.9 with `hc` 0.1.16 in WSL2 mirrored
+[Ovis](https://github.com/ovis-sh/ovis) opens the existing spaces, tabs and agent terminals of
+Herdr App. This setup uses the Linux server from Ovis 0.5.19 with `hc` 0.1.23 in WSL2 mirrored
 networking on Windows. The server connects to the same core as Herdr App as a user service. On the
 PC Ovis uses loopback HTTP. A phone on the home Wi-Fi uses a separate HTTPS listener that requires
 pairing from the first connection.
 
-For access away from home, Ovis offers its own [cloud relay](https://github.com/devswha/ovis/blob/v0.5.9/docs/guide.md#through-the-ovis-relay)
-and also supports [Tailscale](https://github.com/devswha/ovis/blob/v0.5.9/docs/guide.md#through-tailscale).
+For access away from home, Ovis offers its own [cloud relay](https://github.com/ovis-sh/ovis/blob/v0.5.19/docs/guide.md#through-the-ovis-relay)
+and also supports [Tailscale](https://github.com/ovis-sh/ovis/blob/v0.5.19/docs/guide.md#through-tailscale).
 Android allows one active VPN service per user or profile. Starting Tailscale can stop an existing
 VPN client such as v2rayNG. Plain LAN HTTPS and the Ovis cloud relay use no Android VPN profile.
 Choose LAN HTTPS when access at home is enough and you want to keep the existing VPN connected.
@@ -28,8 +28,10 @@ if the LAN listener works inside WSL but the phone cannot reach it.
 
 Download the pinned release binaries and verify their SHA-256 digests before extracting. The
 standalone Ovis Desktop app starts its own core. For the current Herdr App terminals, run the
-Linux server from the [Ovis 0.5.9 release](https://github.com/devswha/ovis/releases/tag/v0.5.9)
+Linux server from the [Ovis 0.5.19 release](https://github.com/ovis-sh/ovis/releases/tag/v0.5.19)
 with `OVIS_RUNTIME=herdr-core`.
+
+Ovis 0.5.19 requires herdr-core generation 1 and hc 0.1.23 or newer. The commands below are for a fresh install. For a running service, back up certificates, device pairings, the unit and the existing bin directory. Verify both assets against the release and check dist/build.json for version 0.5.19, revision `4f89e4a9521010953ed981c41ba93e6733f4ded4` and dirty=false. Upgrade the server and UI as a pair. After restarting ovis.service check terminal addresses, HTTPS and relay off. On failure restore both previous components.
 
 <!-- install-block -->
 ```bash
@@ -38,14 +40,16 @@ with `OVIS_RUNTIME=herdr-core`.
   stage=$(mktemp -d)
   trap 'rm -rf -- "$stage"' EXIT
   cd "$stage"
-  gh release download v0.5.9 -R devswha/ovis \
+  gh release download v0.5.19 -R ovis-sh/ovis \
     -p ovis-server-linux-x64 -p ovis-dist.tar.gz
   sha256sum -c <<'SUMS'
-dc83fe650741a8e266c03bec1db316af86921805152587589ea16f8d74dea4ce  ovis-server-linux-x64
-cbbd8a1d3a122c3b92eeabad79d454b73ea39e9dffabf5298bade1081922efef  ovis-dist.tar.gz
+132af4ef371b89f882fe0612f3454a8994631e335c32a2f680b318af5acd763f  ovis-server-linux-x64
+499a1f2a248dc8af65a122db0595c7f1dc1909b591020da31bf99abe32fdb0e6  ovis-dist.tar.gz
 SUMS
   ovis_bin="$HOME/.local/share/ovis/bin"
-  install -d "$ovis_bin/dist"
+  install -d "$(dirname "$ovis_bin")"
+  mkdir "$ovis_bin"
+  mkdir "$ovis_bin/dist"
   install -m 755 ovis-server-linux-x64 "$ovis_bin/ovis-server"
   tar -xzf ovis-dist.tar.gz --no-same-owner -C "$ovis_bin/dist"
 )
@@ -144,10 +148,7 @@ relay.
 1. Transfer `Ovis-Home-WiFi.crt` from WSL to the phone. In Android settings, find
    **Install a certificate > CA certificate** and confirm that **Ovis Home Wi-Fi** is listed
    under user certificates.
-2. On the PC at `http://localhost:7317`, open **Settings > Devices and PCs > Add a connection >
-   Phones and devices > Without signing in (same Wi-Fi · Tailscale)**. Read the six digits under
-   **Pairing code**. In Ovis 0.5.9, **Direct** connects the current client to another PC.
-   The alphanumeric code in **Ovis relay** belongs to the cloud pairing flow.
+2. Open device settings on the PC and choose pairing by code for LAN access. Use the six-digit device code. Leave cloud relay off.
 3. On the phone, open `https://YOUR_WSL_LAN_IPV4:7318` in Chrome and enter the six digits. Include
    `https://` explicitly. Open an existing Herdr tab to confirm the connection.
 4. To install the PWA, wait until Chrome accepts the HTTPS connection, then use
@@ -159,7 +160,7 @@ relay.
    the tab, while service workers and PWA installation require trusted HTTPS. Pairing and PWA
    installation were verified on Android. Fully restarting Chrome after importing the CA
    resolved the installation issue.
-   [Ovis LAN HTTPS guide](https://github.com/devswha/ovis/blob/v0.5.9/docs/guide.md#on-your-lan-over-https) ·
+   [Ovis LAN HTTPS guide](https://github.com/ovis-sh/ovis/blob/v0.5.19/docs/guide.md#on-your-lan-over-https) ·
    [Chrome web app installation](https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid)
 
 The [Ovis Android app](https://play.google.com/store/apps/details?id=sh.ovis.app) also offers direct

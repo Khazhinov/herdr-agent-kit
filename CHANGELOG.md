@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.6 - 2026-12-30
+
+- Close owned one-shot workers after collecting their final reports. Use --keep-open between revisions and omit it on the last request.
+- Update the Ovis installation and upgrade guide for 0.5.19 and herdr-core 0.1.23. Restore the executable mode of the self-check.
+- Restore kept Bash directories, support grouped space folders and show grouped limits and Flow credits.
+
 ## 0.1.5 - 2026-12-01
 
 - Document how to prepare upstream fixes and verify publication authorization.

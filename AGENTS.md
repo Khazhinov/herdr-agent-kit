@@ -69,8 +69,10 @@ Record new machine facts there, never in tracked files.
 
 ## Workers
 
-- Workers are visible in Herdr App and persistent. Do not stop or kill a worker the person may be
-  watching unless they ask; never answer a worker's dialog on the person's behalf.
+- Let Kit close workers after one call. Use `--keep-open` only between revisions of the same task.
+  Omit it on the final call. If no further call is needed, check `status` then `stop` your idle
+  worker with the same module and profile. Leave other callers, busy workers and dialogs alone.
+  Never answer a worker's dialog on the person's behalf.
 - Completion is the answer file marker; see `concepts/herdr-calls.md` before changing how waits work.
 
 ## Herdr App mods

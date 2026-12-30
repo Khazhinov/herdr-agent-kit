@@ -2,14 +2,14 @@
 
 [English](ovis-mobile.md) | Русский
 
-[Ovis](https://github.com/devswha/ovis) открывает уже запущенные пространства, вкладки и терминалы
-агентов Herdr App. Эта схема проверена с сервером Ovis 0.5.9 и `hc` 0.1.16 в WSL2 с зеркальной
+[Ovis](https://github.com/ovis-sh/ovis) открывает уже запущенные пространства, вкладки и терминалы
+агентов Herdr App. Эта схема проверена с сервером Ovis 0.5.19 и `hc` 0.1.23 в WSL2 с зеркальной
 сетью Windows. Сервер работает как пользовательская служба и подключается к тому же ядру, что и
 Herdr App. На компьютере Ovis доступен по HTTP на loopback, а на телефоне в домашней сети по
 отдельному HTTPS-адресу. Этот адрес требует сопряжения с первого подключения.
 
-Для доступа вне дома есть [облачный Ovis relay](https://github.com/devswha/ovis/blob/v0.5.9/docs/guide.md#through-the-ovis-relay)
-и [Tailscale](https://github.com/devswha/ovis/blob/v0.5.9/docs/guide.md#through-tailscale).
+Для доступа вне дома есть [облачный Ovis relay](https://github.com/ovis-sh/ovis/blob/v0.5.19/docs/guide.md#through-the-ovis-relay)
+и [Tailscale](https://github.com/ovis-sh/ovis/blob/v0.5.19/docs/guide.md#through-tailscale).
 В Android на пользователя или профиль может работать только одна служба VPN. Запуск Tailscale
 может остановить уже подключённый VPN-клиент, например v2rayNG. Доступ по локальному HTTPS и
 облачный Ovis relay обходятся без VPN-профиля на телефоне. Локальный режим подходит, если
@@ -29,8 +29,10 @@ Herdr App. На компьютере Ovis доступен по HTTP на loopba
 
 Скачайте файлы указанного выпуска и проверьте SHA-256 перед распаковкой. Ovis Desktop запускает
 собственное ядро. Для существующих терминалов Herdr App используйте Linux-сервер из
-[выпуска Ovis 0.5.9](https://github.com/devswha/ovis/releases/tag/v0.5.9) с
+[выпуска Ovis 0.5.19](https://github.com/ovis-sh/ovis/releases/tag/v0.5.19) с
 `OVIS_RUNTIME=herdr-core`.
+
+Ovis 0.5.19 требует herdr-core поколения 1 и hc от 0.1.23. Команды ниже предназначены для новой установки. Если служба уже работает, сохраните сертификаты, привязки устройств, unit и текущий каталог bin. Сверьте оба файла с релизом и проверьте в dist/build.json версию 0.5.19, ревизию `4f89e4a9521010953ed981c41ba93e6733f4ded4` и dirty=false. Обновляйте сервер и интерфейс вместе. После перезапуска ovis.service проверьте список терминалов, HTTPS и отключённый relay. При сбое верните обе части предыдущей версии.
 
 <!-- install-block -->
 ```bash
@@ -39,14 +41,16 @@ Herdr App. На компьютере Ovis доступен по HTTP на loopba
   stage=$(mktemp -d)
   trap 'rm -rf -- "$stage"' EXIT
   cd "$stage"
-  gh release download v0.5.9 -R devswha/ovis \
+  gh release download v0.5.19 -R ovis-sh/ovis \
     -p ovis-server-linux-x64 -p ovis-dist.tar.gz
   sha256sum -c <<'SUMS'
-dc83fe650741a8e266c03bec1db316af86921805152587589ea16f8d74dea4ce  ovis-server-linux-x64
-cbbd8a1d3a122c3b92eeabad79d454b73ea39e9dffabf5298bade1081922efef  ovis-dist.tar.gz
+132af4ef371b89f882fe0612f3454a8994631e335c32a2f680b318af5acd763f  ovis-server-linux-x64
+499a1f2a248dc8af65a122db0595c7f1dc1909b591020da31bf99abe32fdb0e6  ovis-dist.tar.gz
 SUMS
   ovis_bin="$HOME/.local/share/ovis/bin"
-  install -d "$ovis_bin/dist"
+  install -d "$(dirname "$ovis_bin")"
+  mkdir "$ovis_bin"
+  mkdir "$ovis_bin/dist"
   install -m 755 ovis-server-linux-x64 "$ovis_bin/ovis-server"
   tar -xzf ovis-dist.tar.gz --no-same-owner -C "$ovis_bin/dist"
 )
@@ -144,11 +148,7 @@ curl --noproxy '*' -sS --cacert "$HOME/.config/ovis/tls/root.crt" \
 1. Перенесите `Ovis-Home-WiFi.crt` из WSL на телефон. В Android найдите
    **Установить сертификат > Сертификат CA** и убедитесь, что **Ovis Home Wi-Fi** появился в
    пользовательских сертификатах.
-2. На компьютере откройте `http://localhost:7317` и выберите **Settings > Devices and PCs >
-   Add a connection > Phones and devices > Without signing in (same Wi-Fi · Tailscale)**.
-   В разделе **Pairing code** появятся шесть цифр. В Ovis 0.5.9 вкладка **Direct** подключает
-   текущий клиент к другому ПК. Буквенно-цифровой код в **Ovis relay** используется для облачного
-   сопряжения.
+2. На компьютере откройте настройки устройств Ovis и выберите привязку по коду для локальной сети. Используйте шестизначный код устройства. Оставьте облачный relay выключенным.
 3. На телефоне откройте `https://YOUR_WSL_LAN_IPV4:7318` в Chrome и введите шесть цифр.
    Явно укажите `https://`. Откройте существующую вкладку Herdr для проверки.
 4. Когда Chrome примет HTTPS, установите PWA через **⋮ > Установить приложение**. Название пункта
@@ -159,7 +159,7 @@ curl --noproxy '*' -sS --cacert "$HOME/.config/ovis/tls/root.crt" \
    IP-адрес и срок сертификата. Через предупреждение можно открыть вкладку, но сервис-воркерам
    и установке PWA нужен доверенный HTTPS. Сопряжение и установка PWA проверены на Android.
    В нашем случае PWA установилась после полного перезапуска Chrome с уже импортированным CA.
-   [HTTPS в локальной сети в документации Ovis](https://github.com/devswha/ovis/blob/v0.5.9/docs/guide.md#on-your-lan-over-https) ·
+   [HTTPS в локальной сети в документации Ovis](https://github.com/ovis-sh/ovis/blob/v0.5.19/docs/guide.md#on-your-lan-over-https) ·
    [Установка веб-приложений в Chrome](https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid&hl=ru)
 
 [Приложение Ovis для Android](https://play.google.com/store/apps/details?id=sh.ovis.app) также

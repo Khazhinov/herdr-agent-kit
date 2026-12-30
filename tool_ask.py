@@ -19,16 +19,16 @@ Projects
   tool_ask.py snippet MODULE...               print the files `link` writes
 
 Calls
-  tool_ask.py ask MODULE "REQUEST" [--write] [--timeout S] [--id ID] [--space caller|module]
-  tool_ask.py call MODULE FUNCTION [--arg NAME=VALUE]... [--profile P] [--write] [--async]
+  tool_ask.py ask MODULE "REQUEST" [--keep-open] [--write] [--timeout S] [--id ID] [--space caller|module]
+  tool_ask.py call MODULE FUNCTION [--arg NAME=VALUE]... [--profile P] [--write] [--async] [--keep-open]
                    [--timeout S] [--id ID] [--space caller|module]               --async prints a task id
   tool_ask.py result MODULE TASK | wait MODULE TASK [--timeout S]               state of an --async call
   tool_ask.py start|stop|status MODULE [--profile P] [--space caller|module]
 
 A worker runs in a herdr-core terminal started in the module folder: `tool-<module>` for mcp,
 `tool-<module>-<profile>` for service. One request at a time per terminal. Every worker is shown in
-Herdr App and stays after the request: `--space caller` (default, the caller's space) or `--space
-module` (the space of the module folder, created when missing); registry key `space` sets the default.
+Herdr App and closes after its final answer. Use --keep-open for intermediate turns.
+Placement: `--space caller` (default, the caller's space) or `--space module` (the space of the module folder, created when missing); registry key `space` sets the default.
 
 Exit codes: 0 ok, 1 failed/timeout, 2 usage/config, 3 busy or still running, 4 needs a person,
 5 write refused, 6 profile failed (worker did not start or ended without an answer; retry with
@@ -362,7 +362,10 @@ def tools_md(reg, mods):
             "- Exit codes: 0 ready, 1 failed, 3 busy or still running (retry later), 4 needs the person",
             "  (answer the worker in Herdr App), 5 write refused, 6 profile failed (stderr lists `--profile`",
             "  values; ask the person before retrying with another profile).",
-            "- Workers are visible in Herdr App and stay after the call."]
+            "- Kit closes its worker after the final answer. Use `--keep-open` only for intermediate turns.",
+            "  Continue from the same caller, module and profile. Omit the flag on the last call or use",
+            "  `status` then `stop <module> [--profile <profile>]` for your remaining idle worker.",
+            "  Never interrupt busy or blocked workers."]
     return "\n".join(out) + "\n"
 
 
@@ -609,9 +612,9 @@ def place(name, workdir, space):
         return
 
 
-def worker_ready(name, address):
-    """Check the live foreground before putting input into a persistent terminal."""
-    t = hc("get", address, "--json", check=False)
+def worker_ready(name, address, tab=None):
+    """Check the live foreground before putting input into a worker terminal."""
+    t = tab if tab is not None else hc("get", address, "--json", check=False)
     if not isinstance(t, dict) or t.get("state") != "live":
         raise ProfileFailed(f"{name} is no longer live")
     foreground = Path((t.get("foreground") or {}).get("name") or "").name.lstrip("-")
@@ -623,22 +626,36 @@ def worker_ready(name, address):
     return t
 
 
-def start(name, module, workdir, argv, space="caller"):
+def caller_id():
+    return os.environ.get("HC_TERMINAL_ID") or f"pid-{os.getppid()}"
+
+
+def start(name, module, workdir, argv, space="caller", managed=False):
     """Start the worker terminal once and show it in Herdr App; raise ProfileFailed when it cannot run."""
     t = term(name)
     if t:
         if status_of(t) is None:
             return worker_ready(name, t["address"])
+        if status_of(t) not in ("working", "blocked"):
+            tab = worker_ready(name, t["address"])
+            if (tab.get("labels") or {}).get("orch.owner") not in (None, caller_id()):
+                raise ProfileFailed(f"{name}: reserved by another caller")
         return t
     if not Path(workdir).is_dir():
         raise SystemExit(f"{workdir} missing")
     if space not in SPACES:
         raise SystemExit(f"space must be one of {', '.join(SPACES)}")
     full = ["env", *[f"{k}={os.environ[k]}" for k in PASS_ENV if k in os.environ], *argv]
-    hc("rm", name, "--json", check=False)  # a finished terminal of the same name may linger
+    labels = ["--label", f"orch.owner={caller_id()}"]
+    if not managed:
+        labels += ["--label", "orch.manual=1"]
+    old = hc("get", name, "--json", check=False)
+    if (isinstance(old, dict) and old.get("state") == "finished" and old.get("name") == name
+            and (old.get("labels") or {}).get("orch.tool") == module):
+        hc("rm", old["address"], "--json", check=False)
     try:
         hc("run", "--bg", "--json", "--name", name, "--cwd", str(workdir), "--no-parent",
-           "--label", f"orch.tool={module}", "--", *full)
+           "--label", f"orch.tool={module}", *labels, "--", *full)
     except RuntimeError as e:
         raise ProfileFailed(str(e))
     try:
@@ -677,8 +694,87 @@ def last_line(path):
     return lines[-1] if lines else None
 
 
+@contextlib.contextmanager
+def worker_lock(name):
+    """Serialize dispatch and cleanup, including a watcher racing a later request."""
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with (CACHE / f"{uuid.uuid5(uuid.NAMESPACE_URL, name).hex}.lock").open("a") as lock:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def dispatch(name, module, address, reset, text, keep_open):
+    with worker_lock(name):
+        t = worker_ready(name, address)
+        labels = t.get("labels") or {}
+        if t.get("name") != name or labels.get("orch.tool") != module:
+            raise ProfileFailed(f"{name}: cannot verify worker ownership")
+        owner = labels.get("orch.owner")
+        if owner and owner != caller_id():
+            raise ProfileFailed(f"{name}: reserved by another caller")
+        request = uuid.uuid4().hex if owner and not labels.get("orch.manual") else None
+        if request:
+            if labels.get("orch.followup") == str(t.get("turn")):
+                reset = None
+                text = "Continue this task. Only the permissions in this request apply.\n" + text
+            hc("label", address, f"orch.request={request}", "orch.followup=", "--json")
+        turn = send(name, address, reset, text)
+        return {"turn": turn, "address": address, "request_id": request, "keep_open": keep_open,
+                "owner": owner}
+
+
+def close_worker(name, module, address, task=None):
+    """Close only the exact idle worker. An old result must never end a new request."""
+    with worker_lock(name):
+        t = hc("get", address, "--json", check=False)
+        if not isinstance(t, dict) or not t:
+            if any(x["address"] == address for x in hc("ls", "--all", "--json")["terminals"]):
+                raise ProfileFailed(f"{name}: cannot verify terminal {address}")
+            return
+        labels = t.get("labels") or {}
+        if (t.get("name") != name or t.get("address") != address or labels.get("orch.tool") != module
+                or address == os.environ.get("HC_TERMINAL_ID")):
+            raise ProfileFailed(f"{name}: cannot verify worker ownership")
+        if task:
+            if labels.get("orch.request") != task["request_id"] or labels.get("orch.owner") != task["owner"]:
+                return
+        elif labels.get("orch.owner") not in (None, caller_id()):
+            raise ProfileFailed(f"{name}: reserved by another caller")
+        if t.get("state") == "live":
+            worker_ready(name, address, t)
+            if status_of(t) not in ("done", "idle") or (task and t.get("turn") != task["turn"] + 1):
+                raise ProfileFailed(f"{name}: cannot verify completed turn")
+            if task and task["keep_open"]:
+                hc("label", address, f"orch.followup={t['turn']}", "--json")
+                return
+            hc("kill", address, "--json")
+        hc("rm", address, "--json", check=False)
+        if any(x["address"] == address for x in hc("ls", "--all", "--json")["terminals"]):
+            raise ProfileFailed(f"{name}: check terminal {address}, cleanup incomplete")
+
+
+def cleanup(task, state):
+    if not task.get("request_id") or not task.get("owner") or state not in ("done", "failed", "silent", "gone"):
+        return
+    name, address = task["terminal"], task["address"]
+    try:
+        # The answer can reach disk before the runtime finishes its turn.
+        t = hc("get", address, "--json", check=False)
+        if (isinstance(t, dict) and (t.get("labels") or {}).get("orch.request") == task["request_id"]
+                and status_of(t) == "working" and GRACE > 0):
+            hc("wait", address, "--timeout", str(GRACE), "--json", check=False)
+        close_worker(name, task["module"], address, task)
+    except (ProfileFailed, RuntimeError, OSError) as e:
+        print(f"{name}: cleanup deferred ({e})", file=sys.stderr)
+
+
 def send(name, address, reset, text):
-    """Reset, then send the request to the same worker and return its previous turn."""
+    """Reset unless continuing a retained session, then send and return the previous turn."""
     t = worker_ready(name, address)
     if reset:
         hc("send", "--wait", "--timeout", "60", address, reset, "--json", check=False)
@@ -735,7 +831,7 @@ def extra_rules(module):
     return " " + " ".join(extra.read_text().split()) if extra.exists() else ""
 
 
-def ask(module, request, write=False, timeout=300, rid=None, space=None):
+def ask(module, request, write=False, timeout=300, rid=None, space=None, keep_open=False):
     reg, m = load(module)
     if m["kind"] != "mcp":
         raise SystemExit(f"module {module} is a service: use `call {module} <function>` (see `card {module}`)")
@@ -747,7 +843,7 @@ def ask(module, request, write=False, timeout=300, rid=None, space=None):
         raise SystemExit(f"{m['workdir']}: no MCP servers found (runtime {m['runtime']}, mcp_config {m.get('mcp_config')})")
     name = f"tool-{module}"[:32]
     try:
-        t = start(name, module, m["workdir"], m["command"], space or m.get("space", "caller"))
+        t = start(name, module, m["workdir"], m["command"], space or m.get("space", "caller"), managed=True)
     except ProfileFailed as e:
         print(e, file=sys.stderr)
         return 1
@@ -765,13 +861,15 @@ def ask(module, request, write=False, timeout=300, rid=None, space=None):
     t0 = time.time()
     audit({"at": t0, "module": module, "id": rid, "write": write, "request": request[:500], "answer": str(out)})
     try:
-        turn0 = send(name, t["address"], m["reset"], text)
+        task = dispatch(name, module, t["address"], m["reset"], text, keep_open)
     except ProfileFailed as e:
         print(e, file=sys.stderr)
         return 1
-    state = await_answer(name, out, t0 + timeout, turn0)
+    state = await_answer(name, out, t0 + timeout, task["turn"])
     audit({"at": time.time(), "module": module, "id": rid, "result": last_line(out), "seconds": round(time.time() - t0)})
-    return report(name, out, state)
+    rc = report(name, out, state)
+    cleanup(dict(task, terminal=name, module=module), state)
+    return rc
 
 
 def report(name, out, state):
@@ -813,7 +911,7 @@ def profile_failed(pname, others, why):
     return 6
 
 
-def call(module, fname, pairs, profile=None, write=False, async_=False, timeout=None, rid=None, space=None):
+def call(module, fname, pairs, profile=None, write=False, async_=False, timeout=None, rid=None, space=None, keep_open=False):
     reg, m = load(module)
     if m["kind"] != "service":
         raise SystemExit(f"module {module} is an MCP module: use `ask {module} \"<request>\"`")
@@ -838,7 +936,7 @@ def call(module, fname, pairs, profile=None, write=False, async_=False, timeout=
     pname, p, rest, others = pick_profile(m, fn, profile)
     name = profile_terminal(module, pname)
     try:
-        t = start(name, module, m["workdir"], command(p, rest), space or m.get("space", "caller"))
+        t = start(name, module, m["workdir"], command(p, rest), space or m.get("space", "caller"), managed=True)
     except ProfileFailed as e:
         return profile_failed(pname, others, e)
     if status_of(t) in ("working", "blocked"):
@@ -864,12 +962,15 @@ def call(module, fname, pairs, profile=None, write=False, async_=False, timeout=
     task = {"at": t0, "module": module, "id": rid, "function": fname, "profile": pname, "terminal": name,
             "others": others, "write": write, "args": vals, "answer": str(out), "deadline": t0 + timeout}
     try:
-        task["turn"] = send(name, t["address"], reset_of(p), text)
+        task.update(dispatch(name, module, t["address"], reset_of(p), text, keep_open))
     except ProfileFailed as e:
         return profile_failed(pname, others, e)
+    # The watcher can run wait immediately. Publish the task before starting it.
+    (d / "task.json").write_text(json.dumps(task, ensure_ascii=False, indent=1))
     if async_:
         task["watcher"] = watcher(task)
-    (d / "task.json").write_text(json.dumps(task, ensure_ascii=False, indent=1))
+        (d / "task.tmp").write_text(json.dumps(task, ensure_ascii=False, indent=1))
+        (d / "task.tmp").replace(d / "task.json")
     audit({k: v for k, v in task.items() if k != "deadline"})
     if async_:
         print(rid)
@@ -905,6 +1006,7 @@ def finish(task, state):
         print(f"screen of {task['terminal']}:\n{screen_tail(task['terminal'])}", file=sys.stderr)
     audit({"at": time.time(), "module": task["module"], "id": task["id"], "result": last_line(task["answer"]),
            "seconds": round(time.time() - task["at"])})
+    cleanup(task, state)
     if state in ("gone", "silent"):
         return profile_failed(task["profile"], task["others"], f"{task['terminal']} ended without an answer")
     return report(task["terminal"], Path(task["answer"]), state)
@@ -921,7 +1023,9 @@ def result(module, rid):
     task = task_of(module, rid)
     tail = last_line(task["answer"])
     if tail == "DONE" or (tail or "").startswith("FAILED"):
-        return report(task["terminal"], Path(task["answer"]), "done" if tail == "DONE" else "failed")
+        state = "done" if tail == "DONE" else "failed"
+        cleanup(task, state)
+        return report(task["terminal"], Path(task["answer"]), state)
     t = term(task["terminal"])
     st = status_of(t)
     if st == "blocked":
@@ -958,6 +1062,7 @@ def main(argv=None):
     s.add_argument("module")
     s.add_argument("request")
     s.add_argument("--write", action="store_true")
+    s.add_argument("--keep-open", action="store_true", help="retain this conversation for the next call")
     s.add_argument("--timeout", type=int, default=300)
     s.add_argument("--id")
     s.add_argument("--space", choices=SPACES)
@@ -967,6 +1072,7 @@ def main(argv=None):
     s.add_argument("--arg", action="append", default=[], metavar="NAME=VALUE")
     s.add_argument("--profile")
     s.add_argument("--write", action="store_true")
+    s.add_argument("--keep-open", action="store_true", help="retain this conversation for the next call")
     s.add_argument("--async", dest="async_", action="store_true")
     s.add_argument("--timeout", type=int)
     s.add_argument("--id")
@@ -1042,9 +1148,9 @@ def main(argv=None):
             print(f"===== {PROJECT_DIR}/{name}\n{text}")
         return 0
     if a.cmd == "ask":
-        return ask(a.module, a.request, a.write, a.timeout, a.id, a.space)
+        return ask(a.module, a.request, a.write, a.timeout, a.id, a.space, a.keep_open)
     if a.cmd == "call":
-        return call(a.module, a.function, a.arg, a.profile, a.write, a.async_, a.timeout, a.id, a.space)
+        return call(a.module, a.function, a.arg, a.profile, a.write, a.async_, a.timeout, a.id, a.space, a.keep_open)
     if a.cmd == "result":
         return result(a.module, a.task)
     if a.cmd == "wait":
@@ -1069,8 +1175,11 @@ def main(argv=None):
     elif a.cmd == "stop":
         t = term(name)
         if t:
-            hc("kill", name, "--json", check=False)
-            hc("rm", name, "--json", check=False)
+            try:
+                close_worker(name, a.module, t["address"])
+            except (ProfileFailed, RuntimeError, OSError) as e:
+                print(e, file=sys.stderr)
+                return 3
         print(f"{name} stopped" if t else f"{name} not running")
     else:
         t = term(name)

@@ -11,7 +11,7 @@ project needs its own copy of tokens.
 
 MCP servers stay in the folders where they are configured, with their secrets. A machine-wide
 registry describes each folder once (a module of kind `mcp`). A project keeps only tool names and
-one call line. The call goes to a persistent worker agent in that folder, usually on the cheapest
+one call line. The call goes to a visible worker agent in that folder, usually on the cheapest
 model of its vendor; the project agent reads a short answer file.
 
 | Property | How |

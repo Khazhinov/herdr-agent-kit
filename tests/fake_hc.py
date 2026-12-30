@@ -20,6 +20,7 @@ if cmd == "run":
     address = next(f"t{i}" for i in range(1, len(existing) + 2) if f"t{i}" not in existing)
     s["terms"][name] = {"address": address, "name": name, "state": "live",
                         "status": {"state": os.environ.get("FAKE_HC_STATUS", "idle")},
+                        "labels": dict(args[i+1].split("=", 1) for i, arg in enumerate(args) if arg == "--label"),
                         "argv": args[args.index("--") + 1:], "cwd": args[args.index("--cwd") + 1], "turn": 0}
 elif cmd == "ls":
     out = json.dumps({"terminals": list(s["terms"].values())})
@@ -43,7 +44,7 @@ elif cmd == "get":
         t = {"labels": {"herdr.space": os.environ.get("FAKE_HC_CALLER_SPACE")}}
     out = json.dumps(t or {})
 elif cmd == "label":
-    t = s["terms"].get(args[0])
+    t = next((x for x in s["terms"].values() if args[0] in (x["name"], x["address"])), None)
     if t:
         t.setdefault("labels", {}).update(dict(x.split("=", 1) for x in args[1:] if "=" in x))
 elif cmd == "connect":
@@ -62,6 +63,10 @@ elif cmd == "read":
 elif cmd == "wait":
     out = json.dumps({"ended": True, "status": "idle"})
 elif cmd in ("kill", "rm"):
-    s["terms"].pop(args[0], None)
+    key = next((k for k, t in s["terms"].items() if args[0] in (k, t["address"])), None)
+    if key and cmd == "kill":
+        s["terms"][key]["state"] = "finished"
+    elif key and s["terms"][key]["state"] == "finished":
+        del s["terms"][key]
 S.write_text(json.dumps(s))
 print(out)

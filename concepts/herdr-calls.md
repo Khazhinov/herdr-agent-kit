@@ -11,14 +11,28 @@ only a shell; the worker is an interactive agent in a herdr-core terminal.
 |---|---|
 | Name | `tool-<module>` (MCP), `tool-<module>-<profile>` (service) |
 | Start | on the first call, in the module folder, with `env` carrying `PATH`, locale and proxies (herdr-core starts programs with its own environment), without a parent (`--no-parent`), so it outlives the caller; flags and start checks: [herdr-launch.md](herdr-launch.md) |
-| Lifetime | stays after the call; one request at a time (a busy worker gives exit code 3). Closing its tab in Herdr App ends it; the next call starts it again |
+| Lifetime | one request at a time (exit code 3 if busy). Kit closes the worker after the final turn |
 | Visibility | always shown in Herdr App. `space = "caller"` (default): the space of the calling terminal. `space = "module"`: the space whose tabs work inside the module folder now; created when none exists. Registry key `space`, flag `--space` |
-| Reset | before each request the runtime's fresh-conversation command (`/clear`, `/new`): one request, one conversation |
+| Reset | the configured reset runs before a new conversation. A retained follow-up skips the reset |
 
 Herdr App keeps its layout in the herdr-core document `herdr-app` (spaces, tabs, terminals). A
 terminal labelled `herdr.space=<id>` gets a tab in that space. A space is matched by the live
 working folder of its terminals, since its stored `folder` is the folder it was created in. A new
 space is added with `doc.set` and a version check.
+
+## Closing a worker
+
+For a series of revisions, use `--keep-open` on each intermediate `ask` or `call`. The next call
+from the same terminal (same parent process outside Herdr), module and profile continues the
+conversation. Each request needs its own write approval. Omit the flag on the final call.
+If the series ends early, check `status <module>` then run `stop <module>` for your idle worker.
+Pass the same `--profile <name>` to both commands for a service.
+
+Kit checks the terminal address, module, request and completed turn before removing a worker.
+A saved failure also ends the call. For async work, the watcher, `wait` or `result` performs
+cleanup. Without a watcher, collect the result yourself. If cleanup is deferred, check again
+after the turn ends. Leave busy, blocked and unverified tabs alone. Workers opened with `start`
+or predating automatic cleanup remain under manual control.
 
 ## Request
 

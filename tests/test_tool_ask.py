@@ -59,6 +59,27 @@ class Ask(Base):
         self.assertIn("Read-only: change nothing.", sends[1][-2])
         audit = (self.td / "cache/audit.jsonl").read_text().splitlines()
         self.assertEqual(json.loads(audit[-1])["result"], "DONE")
+        self.assertFalse(self.state()["terms"])
+        self.assertEqual([c[:2] for c in self.calls() if c[0] in ("kill", "rm")], [["kill", "t1"], ["rm", "t1"]])
+
+    def test_keep_for_revision_then_close(self):
+        args = ("ask", "github", "list issues")
+        self.assertEqual(self.run_cli(*args, "--keep-open", "--id", "one")[0], 0)
+        self.assertIn("tool-github", self.state()["terms"])
+        self.assertEqual(self.run_cli(*args, "--id", "two")[0], 0)
+        self.assertFalse(self.state()["terms"])
+        self.assertEqual(sum(c[0] == "run" for c in self.calls()), 1)
+        self.assertEqual(sum("/clear" in c for c in self.calls()), 1)
+
+    def test_manual_start_survives_and_busy_stop_is_refused(self):
+        self.assertEqual(self.run_cli("start", "github")[0], 0)
+        self.assertEqual(self.run_cli("ask", "github", "list issues")[0], 0)
+        snapshot = self.state()
+        for state in ("blocked", "working"):
+            snapshot["terms"]["tool-github"]["status"]["state"] = state
+            (self.td / "hc.json").write_text(json.dumps(snapshot))
+            self.assertEqual(self.run_cli("stop", "github")[0], 3)
+            self.assertFalse(any(c[0] == "kill" for c in self.calls()))
 
     def test_codex_runtime_defaults(self):
         (self.wd / ".codex").mkdir()
@@ -100,6 +121,7 @@ class Ask(Base):
     def test_failed_answer(self):
         os.environ["FAKE_HC_ANSWER"] = "FAILED: no access"
         self.assertEqual(self.run_cli("ask", "github", "x", "--id", "f1")[0], 1)
+        self.assertFalse(self.state()["terms"])
 
     def test_folder_without_mcp(self):
         (self.wd / ".mcp.json").unlink()
@@ -123,7 +145,7 @@ class Placement(Base):
 
     def test_caller_space(self):
         os.environ.update({"HC_TERMINAL_ID": "t9", "FAKE_HC_CALLER": "t9", "FAKE_HC_CALLER_SPACE": "spCALLER"})
-        self.assertEqual(self.run_cli("ask", "github", "x", "--id", "c1")[0], 0)
+        self.assertEqual(self.run_cli("ask", "github", "x", "--keep-open", "--id", "c1")[0], 0)
         self.assertEqual(self.labels()["herdr.space"], "spCALLER")
 
     def test_module_space_by_live_folder(self):
@@ -135,7 +157,7 @@ class Placement(Base):
                   {"id": "spLIVE", "folder": "/elsewhere", "tabs": [{"root": {"children": [
                       {"type": "block", "content": {"terminal": "t7"}}]}}]}]}}}
         (self.td / "hc.json").write_text(json.dumps(st))
-        self.assertEqual(self.run_cli("ask", "github", "x", "--space", "module", "--id", "l1")[0], 0)
+        self.assertEqual(self.run_cli("ask", "github", "x", "--keep-open", "--space", "module", "--id", "l1")[0], 0)
         self.assertEqual(self.labels()["herdr.space"], "spLIVE")
         self.assertEqual(len(self.state()["doc"]["value"]["spaces"]), 2)
 
@@ -143,13 +165,13 @@ class Placement(Base):
         st = {"terms": {}, "calls": [], "doc": {"version": 3, "value": {"spaces": [
             {"id": "spOWN", "name": "", "folder": str(self.wd), "tabs": []}]}}}
         (self.td / "hc.json").write_text(json.dumps(st))
-        self.assertEqual(self.run_cli("ask", "github", "x", "--space", "module", "--id", "m1")[0], 0)
+        self.assertEqual(self.run_cli("ask", "github", "x", "--keep-open", "--space", "module", "--id", "m1")[0], 0)
         self.assertEqual(self.labels()["herdr.space"], "spOWN")
         self.run_cli("stop", "github")
         st = self.state()
         st["doc"]["value"]["spaces"] = []
         (self.td / "hc.json").write_text(json.dumps(st))
-        self.assertEqual(self.run_cli("ask", "github", "x", "--id", "m2")[0], 0)  # no caller space: own space
+        self.assertEqual(self.run_cli("ask", "github", "x", "--keep-open", "--id", "m2")[0], 0)  # no caller space: own space
         space = self.state()["doc"]["value"]["spaces"][0]
         self.assertEqual(space["folder"], os.path.realpath(self.wd))
         self.assertEqual(space["tabs"][0]["root"]["children"][0]["content"]["terminal"], "t1")
@@ -285,6 +307,7 @@ class Service(Base):
         rc, out, err = self.run_cli("call", "docs", "draft", "--arg", "task=t1", "--arg", "source=in.md", "--id", "s1")
         self.assertEqual(rc, 0, err)
         self.assertTrue(out.strip().endswith("docs/s1/answer.md"))
+        self.assertFalse(self.state()["terms"])
         run = self.run_of()
         self.assertIn("tool-docs-writer", run)
         self.assertEqual(run[-5:], ["claude", "--model", "sonnet", "--effort", "high"])
@@ -342,6 +365,45 @@ class Service(Base):
         self.assertEqual(self.state()["terms"][name], terminal)
         self.assertFalse({"send", "kill", "rm", "run"}.intersection(call[0] for call in self.calls()))
 
+    def test_async_result_cannot_close_another_request(self):
+        args = ("call", "docs", "review", "--arg", "document=d", "--async")
+        self.assertEqual(self.run_cli(*args, "--id", "first")[0], 0)
+        self.assertEqual(self.run_cli("result", "docs", "first")[0], 0)
+        self.assertFalse(self.state()["terms"])
+        self.assertEqual(self.run_cli(*args, "--id", "second")[0], 0)
+        self.assertEqual(self.run_cli("wait", "docs", "first")[0], 0)
+        self.assertTrue(self.state()["terms"])
+        self.assertEqual(self.run_cli("wait", "docs", "second")[0], 0)
+        self.assertFalse(self.state()["terms"])
+
+    def test_retained_session_belongs_to_caller(self):
+        os.environ["HC_TERMINAL_ID"] = "t9"
+        args = ("call", "docs", "review", "--arg", "document=d")
+        self.assertEqual(self.run_cli(*args, "--id", "one", "--keep-open")[0], 0)
+        os.environ["HC_TERMINAL_ID"] = "t8"
+        self.assertNotEqual(self.run_cli(*args, "--id", "two")[0], 0)
+        stop = ("stop", "docs", "--profile", "reviewer")
+        self.assertNotEqual(self.run_cli(*stop)[0], 0)
+        self.assertTrue(self.state()["terms"])
+        os.environ["HC_TERMINAL_ID"] = "t9"
+        self.assertEqual(self.run_cli(*stop)[0], 0)
+        self.assertFalse(self.state()["terms"])
+
+    def test_async_cleanup_checks_ownership_and_turn(self):
+        args = ("call", "docs", "review", "--arg", "document=d", "--async", "--id", "task")
+        self.assertEqual(self.run_cli(*args)[0], 0)
+        snapshot = self.state()
+        worker = snapshot["terms"]["tool-docs-reviewer"]
+        for field, key, value in [(worker, "turn", 2), (worker["labels"], "orch.owner", "another"),
+                                  (worker["labels"], "orch.tool", "another"), (worker, "foreground", {"name": "bash"})]:
+            original = field.get(key)
+            field[key] = value
+            (self.td / "hc.json").write_text(json.dumps(snapshot))
+            self.assertEqual(self.run_cli("wait", "docs", "task")[0], 0)
+            self.assertTrue(self.state()["terms"])
+            self.assertFalse(any(c[0] == "kill" for c in self.calls()))
+            field[key] = original
+
     def test_async_then_wait_and_result(self):
         os.environ["FAKE_HC_ANSWER"] = ""
         rc, out, _ = self.run_cli("call", "docs", "draft", "--arg", "task=t", "--arg", "source=x", "--async", "--id", "a1")
@@ -351,7 +413,17 @@ class Service(Base):
         rc, out, _ = self.run_cli("wait", "docs", "a1")
         self.assertEqual(rc, 0)
         self.assertTrue(out.strip().endswith("docs/a1/answer.md"))
+        self.assertTrue(self.state()["terms"])  # answer precedes turn end
+        snapshot = self.state()
+        worker = snapshot["terms"]["tool-docs-writer"]
+        worker.update(turn=1, status={"state": "blocked"})
+        (self.td / "hc.json").write_text(json.dumps(snapshot))
         self.assertEqual(self.run_cli("result", "docs", "a1")[0], 0)
+        self.assertTrue(self.state()["terms"])
+        worker["status"] = {"state": "done"}
+        (self.td / "hc.json").write_text(json.dumps(snapshot))
+        self.assertEqual(self.run_cli("result", "docs", "a1")[0], 0)
+        self.assertFalse(self.state()["terms"])
 
     def test_silent_turn_is_reported_with_screen(self):
         os.environ["FAKE_HC_SILENT"] = "1"
