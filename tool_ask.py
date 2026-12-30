@@ -73,9 +73,10 @@ RUNTIMES = {"claude": (["claude"], "--model", "/clear", ["--effort", "{}"]),
             "codex": (["codex", "--no-daemon"], "-m", "/new", ["-c", 'model_reasoning_effort="{}"']),
             "opencode": (["opencode"], "-m", "/new", None)}
 RULES = """[tool worker rules] You are a narrow tool agent of herdr-agent-kit. Use only the MCP tools of: {servers}.
-Do not edit files except the answer file. Read-only unless this request contains the line `{mark}` and names
-that exact change. Never print secrets, tokens, variable or environment values. Answer briefly: facts, ids,
-statuses, links, decisive log lines; no speculation.{extra}"""
+Write the answer file. For any other file edit or external action, require the final permission line
+from Kit immediately before the answer instructions to begin with `{mark}:`. Only the exact change
+explicitly requested is authorized. Otherwise stay read-only. Never print secrets, tokens, variable or
+environment values. Give brief facts, IDs, statuses, links and decisive log lines. Avoid speculation.{extra}"""
 SERVICE_RULES = """[service worker rules] You run one function of this repository for an agent in another project.
 Follow this repository's own agent instructions. Change files only inside this folder and only at: {writes}.
 External systems: {external}. Never print secrets, tokens, variable or environment values. Do not wait for
@@ -129,7 +130,7 @@ def command(p, fallbacks=()):
 
 
 def reset_of(p):
-    return p.get("reset") or RUNTIMES.get(p.get("runtime", "claude"), (None, None, None, None))[2]
+    return p.get("reset", RUNTIMES.get(p.get("runtime", "claude"), (None, None, None, None))[2])
 
 
 def load(module=None):
@@ -153,6 +154,15 @@ def load(module=None):
             raise SystemExit(f"module {module}: {p} missing (service manifest, see examples/service-docs)")
         with open(p, "rb") as f:
             m["service"] = tomllib.load(f)
+        overrides = m.get("function_profiles", {})
+        if not isinstance(overrides, dict):
+            raise SystemExit(f"module {module}: function_profiles must be a table")
+        functions = m["service"].get("functions", {})
+        for fn, profile in overrides.items():
+            if fn not in functions or not isinstance(profile, str) or profile not in profiles(m):
+                raise SystemExit(f"module {module}: invalid function profile for {fn}")
+            spec = functions[fn]
+            spec["profiles"] = [profile, *spec.get("profiles", [])]
         return reg, m
     m.setdefault("command", command(m))
     m.setdefault("reset", reset_of(m))
@@ -300,12 +310,16 @@ def refresh(module):
 
 
 def fresh(module, m):
-    """Rebuild a service card when its manifest is newer (TOML only: no LLM, no server)."""
+    """Rebuild a service card when its manifest or local profile mapping is newer (TOML only: no LLM, no server)."""
     if m["kind"] != "service":
         return False
     man, card = Path(m["workdir"]) / m.get("manifest", MANIFEST), card_path(module)
-    if card.exists() and card.stat().st_mtime >= man.stat().st_mtime:
-        return False
+    if card.exists():
+        stamp = card.stat().st_mtime_ns
+        if stamp >= max(man.stat().st_mtime_ns, REGISTRY.stat().st_mtime_ns):
+            return False
+        if card.read_text() == service_card(m) + "\n":
+            return False
     refresh(module)
     return True
 
@@ -565,19 +579,20 @@ def inside(path, root):
 
 
 def space_of(value, folder):
-    """Space whose terminals work inside `folder` now; else one created there. The App names
-    a space after the live folder of its tabs, while `folder` keeps the folder it was created in."""
-    created = None
+    """Prefer the exact current folder, then a live subfolder, then the creation folder."""
+    nested = created = None
     for sp in value.get("spaces", []):
         for tab in sp.get("tabs") or []:
             for a in tab_terminals(tab.get("root") or {}):
                 g = hc("get", a, "--json", check=False)
                 cwd = ((g.get("foreground") or {}).get("cwd") or g.get("cwd")) if isinstance(g, dict) else None
-                if cwd and inside(cwd, folder):
+                if cwd and os.path.realpath(cwd) == folder:
                     return sp["id"]
+                if nested is None and cwd and inside(cwd, folder):
+                    nested = sp["id"]
         if created is None and sp.get("folder") and inside(sp["folder"], folder):
             created = sp["id"]
-    return created
+    return nested or created
 
 
 def place(name, workdir, space):
@@ -612,13 +627,66 @@ def place(name, workdir, space):
         return
 
 
+def worker_name(module, m):
+    name = m.get("worker_name", f"tool-{module}"[:32])
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,32}", name):
+        raise SystemExit("invalid worker_name (use 1-32 letters, digits, dots, underscores or hyphens)")
+    return name
+
+
+SHELLS = {"sh", "bash", "dash", "zsh", "fish", "ash", "ksh", "tcsh", "csh", "pwsh", "powershell", "cmd.exe"}
+
+
+def same_worker_directory(project, reported, pid):
+    if reported == project:
+        return True
+    if type(pid) is not int or pid <= 0:
+        return False
+    # The foreground process may report a path from a different mount namespace.
+    try:
+        return Path(f"/proc/{pid}/cwd").samefile(project)
+    except OSError:
+        return False
+
+
+def worker_slot(name, module, workdir):
+    """Reuse one alternate after Herdr restored a labelled worker as a shell."""
+    other = name[:23] + "-" + uuid.uuid5(uuid.NAMESPACE_URL, module + "/" + name).hex[:8]
+    tabs = {t["name"]: t for t in hc("ls", "--json").get("terminals", []) if t.get("name") in (name, other)}
+    current = tabs.get(name)
+    restored = current and not status_of(current) and current.get("agent") in SHELLS
+    if current and not restored and other in tabs:
+        raise ProfileFailed(f"{name}: two worker slots in use, check Herdr")
+    project = Path(workdir).resolve()
+    for key, t in tabs.items():
+        tab = hc("get", t["address"], "--json", check=False)
+        if not isinstance(tab, dict) or tab.get("state") != "live" or tab.get("name") != key:
+            raise ProfileFailed(f"{key}: cannot verify live worker")
+        fg = tab.get("foreground") or {}
+        shell = Path(fg.get("name") or "").name.lstrip("-")
+        if shell in SHELLS and not (key == name and restored):
+            raise ProfileFailed(f"{key} has a shell in the foreground ({shell}); the agent is unavailable")
+        if (tab.get("labels") or {}).get("orch.tool") != module or not tab.get("cwd"):
+            raise ProfileFailed(f"{key}: cannot verify worker ownership")
+        launch = Path(tab["cwd"]).resolve()
+        live = Path(fg.get("cwd") or launch).resolve()
+        if key == name and restored:
+            # App can restore a labelled shell in the login directory. Never send or close it.
+            if (status_of(tab) or not tab.get("turn") or shell not in SHELLS
+                    or launch != live or launch not in (project, Path.home().resolve())):
+                raise ProfileFailed(f"{key}: cannot verify a restored shell")
+        elif launch != project or not same_worker_directory(project, live, fg.get("pid")) or not status_of(tab):
+            raise ProfileFailed(f"{key}: cannot verify agent in the registered project")
+    return other if restored or other in tabs else name
+
+
 def worker_ready(name, address, tab=None):
     """Check the live foreground before putting input into a worker terminal."""
     t = tab if tab is not None else hc("get", address, "--json", check=False)
     if not isinstance(t, dict) or t.get("state") != "live":
         raise ProfileFailed(f"{name} is no longer live")
     foreground = Path((t.get("foreground") or {}).get("name") or "").name.lstrip("-")
-    if foreground in {"sh", "bash", "dash", "zsh", "fish", "ash", "ksh", "tcsh", "csh", "pwsh", "powershell", "cmd.exe"}:
+    if foreground in SHELLS:
         raise ProfileFailed(f"{name} has a shell in the foreground ({foreground}); the agent is unavailable")
     state = status_of(t)
     if not state or state in ("working", "blocked"):
@@ -634,6 +702,11 @@ def start(name, module, workdir, argv, space="caller", managed=False):
     """Start the worker terminal once and show it in Herdr App; raise ProfileFailed when it cannot run."""
     t = term(name)
     if t:
+        expected = next((Path(x).name for x in argv if Path(x).name in RUNTIMES), None)
+        status = t.get("status")
+        actual = (status.get("app") if isinstance(status, dict) else None) or t.get("agent")
+        if expected and actual and actual != expected:
+            raise ProfileFailed(f"{name} runs {actual}, expected {expected}. Check the module or profile.")
         if status_of(t) is None:
             return worker_ready(name, t["address"])
         if status_of(t) not in ("working", "blocked"):
@@ -777,7 +850,14 @@ def send(name, address, reset, text):
     """Reset unless continuing a retained session, then send and return the previous turn."""
     t = worker_ready(name, address)
     if reset:
-        hc("send", "--wait", "--timeout", "60", address, reset, "--json", check=False)
+        try:
+            if os.environ.get("HC_TERMINAL_ID") and reset in ("/new", "/clear"):
+                # hc send annotates agent messages. Only the control command needs a bare slash.
+                rpc("terminal.send", terminal=address, text=reset, wait=True, timeout=15)
+            else:
+                hc("send", "--wait", "--timeout", "60", address, reset, "--json")
+        except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
+            raise ProfileFailed(f"{name} reset failed: {e}") from e
         t = worker_ready(name, address)
     hc("send", address, text, "--json")
     return t.get("turn", 0)
@@ -841,8 +921,9 @@ def ask(module, request, write=False, timeout=300, rid=None, space=None, keep_op
         return 5
     if not mcp_probe.servers(m["workdir"], m["runtime"], m.get("mcp_config")):
         raise SystemExit(f"{m['workdir']}: no MCP servers found (runtime {m['runtime']}, mcp_config {m.get('mcp_config')})")
-    name = f"tool-{module}"[:32]
+    name = worker_name(module, m)
     try:
+        name = worker_slot(name, module, m["workdir"])
         t = start(name, module, m["workdir"], m["command"], space or m.get("space", "caller"), managed=True)
     except ProfileFailed as e:
         print(e, file=sys.stderr)
@@ -915,8 +996,8 @@ def call(module, fname, pairs, profile=None, write=False, async_=False, timeout=
     reg, m = load(module)
     if m["kind"] != "service":
         raise SystemExit(f"module {module} is an MCP module: use `ask {module} \"<request>\"`")
-    if fresh(module, m):  # the repository changed its manifest: tell linked projects now
-        print(f"{module}: manifest changed ({(changes(module) or ['no function changes'])[-1]}); "
+    if fresh(module, m):
+        print(f"{module}: service card refreshed ({(changes(module) or ['no function changes'])[-1]}); "
               f"linked projects updated", file=sys.stderr)
         with contextlib.redirect_stdout(sys.stderr):
             sync(False, only=module)
@@ -936,6 +1017,7 @@ def call(module, fname, pairs, profile=None, write=False, async_=False, timeout=
     pname, p, rest, others = pick_profile(m, fn, profile)
     name = profile_terminal(module, pname)
     try:
+        name = worker_slot(name, module, m["workdir"])
         t = start(name, module, m["workdir"], command(p, rest), space or m.get("space", "caller"), managed=True)
     except ProfileFailed as e:
         return profile_failed(pname, others, e)
@@ -1165,7 +1247,12 @@ def main(argv=None):
             raise SystemExit(f"unknown profile {pname!r}; known: {', '.join(profs)}")
         name, argv = profile_terminal(a.module, pname), command(profs[pname])
     else:
-        name, argv = f"tool-{a.module}"[:32], m["command"]
+        name, argv = worker_name(a.module, m), m["command"]
+    try:
+        name = worker_slot(name, a.module, m["workdir"])
+    except ProfileFailed as e:
+        print(e, file=sys.stderr)
+        return 6
     if a.cmd == "start":
         try:
             print(f"{name}: {status_of(start(name, a.module, m['workdir'], argv, a.space or m.get('space', 'caller')))}")

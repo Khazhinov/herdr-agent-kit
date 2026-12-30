@@ -31,13 +31,18 @@ standalone Ovis Desktop app starts its own core. For the current Herdr App termi
 Linux server from the [Ovis 0.5.19 release](https://github.com/ovis-sh/ovis/releases/tag/v0.5.19)
 with `OVIS_RUNTIME=herdr-core`.
 
-Ovis 0.5.19 requires herdr-core generation 1 and hc 0.1.23 or newer. The commands below are for a fresh install. For a running service, back up certificates, device pairings, the unit and the existing bin directory. Verify both assets against the release and check dist/build.json for version 0.5.19, revision `4f89e4a9521010953ed981c41ba93e6733f4ded4` and dirty=false. Upgrade the server and UI as a pair. After restarting ovis.service check terminal addresses, HTTPS and relay off. On failure restore both previous components.
+For a fresh install, use Python 3, herdr-core generation 1 (`hc` 0.1.23 or newer) and an unused `bin` path. For an existing installation,
+follow the upgrade section and keep the current certificates.
 
 <!-- install-block -->
 ```bash
 (
   set -euo pipefail
-  stage=$(mktemp -d)
+  root="$HOME/.local/share/ovis"
+  test ! -e "$root/bin"
+  test ! -L "$root/bin"
+  install -d "$root"
+  stage=$(mktemp -d "$root/.install.XXXXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
   cd "$stage"
   gh release download v0.5.19 -R ovis-sh/ovis \
@@ -46,15 +51,41 @@ Ovis 0.5.19 requires herdr-core generation 1 and hc 0.1.23 or newer. The command
 132af4ef371b89f882fe0612f3454a8994631e335c32a2f680b318af5acd763f  ovis-server-linux-x64
 499a1f2a248dc8af65a122db0595c7f1dc1909b591020da31bf99abe32fdb0e6  ovis-dist.tar.gz
 SUMS
-  ovis_bin="$HOME/.local/share/ovis/bin"
-  install -d "$(dirname "$ovis_bin")"
-  mkdir "$ovis_bin"
-  mkdir "$ovis_bin/dist"
-  install -m 755 ovis-server-linux-x64 "$ovis_bin/ovis-server"
-  tar -xzf ovis-dist.tar.gz --no-same-owner -C "$ovis_bin/dist"
+  install -d bin/dist
+  install -m 755 ovis-server-linux-x64 bin/ovis-server
+  tar -xzf ovis-dist.tar.gz --no-same-owner -C bin/dist
+  python3 - <<'PY'
+import json
+from pathlib import Path
+
+build = json.loads(Path("bin/dist/build.json").read_bytes())
+if (build["version"] != "0.5.19" or build["dirty"] is not False
+        or build["revision"] != "4f89e4a9521010953ed981c41ba93e6733f4ded4"):
+    raise SystemExit("Unexpected Ovis web build")
+PY
+  mv -T --no-clobber bin "$root/bin"
+  test ! -e bin
 )
 ```
 <!-- /install-block -->
+
+## Upgrade an existing service
+
+1. Check the stable [release](https://github.com/ovis-sh/ovis/releases/latest) against the
+   [herdr-core requirements](https://github.com/ovis-sh/ovis/blob/v0.5.19/docs/guide.md#herdr-app-terminals).
+   Ovis 0.5.19 requires generation 1 and `hc` 0.1.23 or newer. Record terminal addresses from
+   `hc ls --json`. Keep private backups of the whole `bin` directory, `~/.config/ovis`
+   including TLS and pairings, and the user unit.
+2. Verify the server and UI archive from one tag against both the release digests and
+   `ovis-server.SHA256SUMS`. Stage both in a fresh directory on the same filesystem.
+   Check version, revision and dirty in `dist/build.json`. The hashes and revision above
+   apply only to 0.5.19.
+3. Swap the entire `bin` directory with the staged copy so the exchange can be reversed.
+   Run only `systemctl --user restart ovis.service`. Verify the version in `/api/health`,
+   installed server hash, web build and the HTTP and HTTPS checks below. Compare pane IDs
+   from `/api/session` with terminal addresses that remained live in both `hc` snapshots.
+   Confirm the relay is off. If the upgrade fails verification, restore the saved pair,
+   restart the same unit and check the original version. Keep the core and tabs running.
 
 ## Configure HTTPS and start the service
 
@@ -139,8 +170,8 @@ curl --noproxy '*' -sS --cacert "$HOME/.config/ovis/tls/root.crt" \
 The health response should show `runtime: herdr-core`, terminal attachment enabled and the relay
 phase `off`. The unauthenticated LAN session request should return `401`. Open
 `http://localhost:7317` on the PC to verify that existing Herdr App tabs appear.
-If the relay was previously enabled, turn off **Let this PC be reached from anywhere** in the
-**Ovis relay** tab. Disabling the account service in the unit does not turn off an already enabled
+If the relay was previously enabled, turn off **Let this PC be reached from anywhere** under
+**Ovis relay > More settings**. Disabling the account service in the unit does not turn off an already enabled
 relay.
 
 ## Pair Android and install the web app
@@ -148,7 +179,9 @@ relay.
 1. Transfer `Ovis-Home-WiFi.crt` from WSL to the phone. In Android settings, find
    **Install a certificate > CA certificate** and confirm that **Ovis Home Wi-Fi** is listed
    under user certificates.
-2. Open device settings on the PC and choose pairing by code for LAN access. Use the six-digit device code. Leave cloud relay off.
+2. On the PC at `http://localhost:7317`, open **Settings > PCs & devices > Add a connection**.
+   Choose **Pair with a code** on the **Ovis relay** card or under **SSH** when relay is unavailable.
+   Use the six-digit device code for LAN HTTPS. Leave cloud relay off.
 3. On the phone, open `https://YOUR_WSL_LAN_IPV4:7318` in Chrome and enter the six digits. Include
    `https://` explicitly. Open an existing Herdr tab to confirm the connection.
 4. To install the PWA, wait until Chrome accepts the HTTPS connection, then use
@@ -157,8 +190,8 @@ relay.
    in a fresh tab. If the warning remains, read the specific Chrome error. Compare the phone's CA
    fingerprint with `openssl x509 -in ~/.config/ovis/tls/root.crt -noout -fingerprint -sha256`.
    Also check the IP and certificate dates. Proceeding through a certificate warning can open
-   the tab, while service workers and PWA installation require trusted HTTPS. Pairing and PWA
-   installation were verified on Android. Fully restarting Chrome after importing the CA
+   the tab, while service workers and PWA installation require trusted HTTPS. The earlier Android check covered
+   pairing and PWA installation. The 0.5.19 upgrade was verified on the host only. Fully restarting Chrome after importing the CA
    resolved the installation issue.
    [Ovis LAN HTTPS guide](https://github.com/ovis-sh/ovis/blob/v0.5.19/docs/guide.md#on-your-lan-over-https) ·
    [Chrome web app installation](https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid)

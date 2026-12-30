@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.7 - 2026-12-30
+
+- Leave restored shell tabs untouched. Use one verified replacement worker, check its project and runtime, and prefer the exact live folder for module spaces.
+- Support optional MCP worker names and per-function service profiles. Explicit `--profile` wins. Service cards reflect local profile changes.
+- Send `/new` and `/clear` as bare commands inside Herdr. Allow `reset = ""` and stop dispatch if a reset fails. Clarify write approval for MCP file changes.
+- Separate first installation from upgrades in the Ovis guide. Verify the server and web build together and document rollback and LAN pairing.
+
 ## 0.1.6 - 2026-12-30
 
 - Close owned one-shot workers after collecting their final reports. Use --keep-open between revisions and omit it on the last request.

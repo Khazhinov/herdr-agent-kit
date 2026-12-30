@@ -74,6 +74,11 @@ overrides a profile in its registry without touching the repository:
 model = "<new model id>"
 ```
 
+To prefer a different profile for one function, add `function_profiles = { review = "writer" }`
+under `[modules.docs]` in the local registry. For the sample manifest, `review` will then try
+`writer` first. A caller can still select `--profile reviewer`. Unknown functions or profiles
+are rejected. Run `./tool_ask.py sync` to update linked cards. Write permissions stay the same.
+
 There is no automatic retry on another profile. When a worker does not start or ends its turn
 without an answer, the call exits with 6 and lists the other profiles; the calling agent asks the
 person and repeats with `--profile <name>`.

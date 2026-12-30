@@ -91,11 +91,64 @@ class Ask(Base):
         self.assertEqual(run[-4:], ["codex", "--no-daemon", "-m", "cheap-model"])
         self.assertEqual([c for c in self.calls() if c[0] == "send"][0][-2], "/new")
 
+    def test_existing_worker_with_wrong_runtime_is_not_used(self):
+        from unittest.mock import patch
+        for existing in ({"address": "old", "status": {"app": "claude", "state": "idle"}},
+                         {"address": "old", "agent": "claude", "status": "idle"}):
+            with self.subTest(existing=existing), patch.object(self.t, "term", return_value=existing), \
+                    patch.object(self.t, "hc") as hc:
+                with self.assertRaisesRegex(self.t.ProfileFailed, "runs claude, expected codex"):
+                    self.t.start("tool-github", "github", str(self.wd), ["codex", "--no-daemon"])
+                hc.assert_not_called()
+
+    def test_reset_can_be_disabled(self):
+        self.reg.write_text(self.reg.read_text().replace("[modules.github]", '[modules.github]\nreset = ""'))
+        self.assertEqual(self.run_cli("ask", "github", "list issues")[0], 0)
+        self.assertEqual(len([c for c in self.calls() if c[0] == "send"]), 1)
+        self.assertNotIn("controls", self.state())
+
+    def test_failed_reset_stops_request(self):
+        from unittest.mock import patch
+        with patch.object(self.t, "worker_ready", return_value={}), patch.object(self.t, "hc") as hc:
+            def send(*args, check=True):
+                if check:
+                    raise RuntimeError("send failed")
+            hc.side_effect = send
+            with self.assertRaisesRegex(self.t.ProfileFailed, "reset failed"):
+                self.t.send("tool-github", "t1", "/clear", "list issues")
+            self.assertEqual(hc.call_count, 1)
+
+    def test_custom_worker_name(self):
+        self.reg.write_text(self.reg.read_text().replace('runtime = "claude"',
+                            'runtime = "claude"\nworker_name = "tool-github-new"'))
+        self.assertEqual(self.run_cli("ask", "github", "x", "--id", "named")[0], 0)
+        run = next(c for c in self.calls() if c[0] == "run")
+        self.assertEqual(run[run.index("--name") + 1], "tool-github-new")
+        for invalid in ("bad name", "a" * 33, 1):
+            with self.assertRaisesRegex(SystemExit, "invalid worker_name"):
+                self.t.worker_name("github", {"worker_name": invalid})
+
     def test_extra_worker_rules(self):
         (self.td / "local/modules").mkdir()
         (self.td / "local/modules/github.md").write_text("Only repos of org X.")
         self.assertEqual(self.run_cli("ask", "github", "x", "--id", "e1")[0], 0)
         self.assertIn("Only repos of org X.", [c for c in self.calls() if c[0] == "send"][1][-2])
+
+    def test_agent_control_commands_stay_bare(self):
+        os.environ["HC_TERMINAL_ID"] = "t9"
+        registry = self.reg.read_text()
+        for reset in ("/new", "/clear"):
+            with self.subTest(reset=reset):
+                self.reg.write_text(registry.replace("[modules.github]", f'[modules.github]\nreset = "{reset}"'))
+                self.assertEqual(self.run_cli("ask", "github", "list issues", "--id", "bare")[0], 0)
+                control = self.state()["controls"][-1]
+                self.assertEqual((control["terminal"], control["text"]), ("t1", reset))
+                self.assertNotIn("caller", control)
+                self.assertNotIn("force", control)
+                self.assertTrue(control["wait"])
+        requests = [c for c in self.calls() if c[0] == "send"]
+        self.assertEqual(len(requests), 2)
+        self.assertTrue(all("list issues" in c[-2] for c in requests))
 
     def test_write_refused_without_allow_write(self):
         rc, _, err = self.run_cli("ask", "github", "Close issue 1", "--write")
@@ -160,6 +213,20 @@ class Placement(Base):
         self.assertEqual(self.run_cli("ask", "github", "x", "--keep-open", "--space", "module", "--id", "l1")[0], 0)
         self.assertEqual(self.labels()["herdr.space"], "spLIVE")
         self.assertEqual(len(self.state()["doc"]["value"]["spaces"]), 2)
+
+    def test_module_space_prefers_exact_live_folder_over_earlier_child(self):
+        def space(sid, address):
+            return {"id": sid, "tabs": [{"root": {"content": {"terminal": address}}}]}
+
+        terms = {"child": {"name": "child", "address": "t1", "cwd": str(self.wd), "state": "live",
+                           "foreground": {"cwd": str(self.wd / "sub")}},
+                 "root": {"name": "root", "address": "t2", "cwd": "/elsewhere", "state": "live",
+                          "foreground": {"cwd": str(self.wd)}}}
+        (self.td / "hc.json").write_text(json.dumps({"terms": terms, "calls": []}))
+        spaces = [{"id": "stored", "folder": str(self.wd)}, space("child", "t1"), space("root", "t2")]
+        for size, expected in [(3, "root"), (2, "child"), (1, "stored")]:
+            with self.subTest(size=size):
+                self.assertEqual(self.t.space_of({"spaces": spaces[:size]}, str(self.wd)), expected)
 
     def test_module_space_found_then_created(self):
         st = {"terms": {}, "calls": [], "doc": {"version": 3, "value": {"spaces": [
@@ -352,6 +419,82 @@ class Service(Base):
         self.assertEqual(rc, 6)
         self.assertIn("retry with: --profile writer, --profile default", err)
 
+    def test_restored_labelled_worker_uses_one_verified_alternate(self):
+        name = "tool-docs-reviewer"
+        folder = self.t.load("docs")[1]["workdir"]
+        tab = {"name": name, "address": "t7", "state": "live", "status": None, "turn": 2,
+               "agent": "bash", "cwd": folder, "labels": {"orch.tool": "docs"}, "foreground": {"name": "bash"}}
+        state = self.td / "hc.json"
+        state.write_text(json.dumps({"terms": {name: tab}, "calls": []}))
+        for rid in ("first", "second"):
+            rc, _, err = self.run_cli("call", "docs", "review", "--arg", "document=d", "--id", rid, "--keep-open")
+            self.assertEqual(rc, 0, err)
+        self.assertEqual(self.state()["terms"][name], tab)
+        self.assertEqual(len([c for c in self.calls() if c[0] == "run"]), 1)
+        self.assertFalse(any("t7" in c or name in c for c in self.calls() if c[0] in ("kill", "send", "rm")))
+        alt = next(n for n in self.state()["terms"] if n != name)
+        info = json.loads((self.td / "cache/docs/second/task.json").read_text())
+        self.assertEqual(info["terminal"], alt)
+        snapshot = self.state()
+        del snapshot["terms"][name]
+        snapshot["terms"][alt]["status"] = {"state": "working"}
+        state.write_text(json.dumps(snapshot))
+        self.assertEqual(self.run_cli("call", "docs", "review", "--arg", "document=d")[0], 3)
+        snapshot["terms"][alt]["status"] = None
+        state.write_text(json.dumps(snapshot))
+        self.assertEqual(self.run_cli("call", "docs", "review", "--arg", "document=d")[0], 6)
+        snapshot["terms"][alt]["status"] = {"state": "idle"}
+        snapshot["terms"][alt]["labels"]["orch.tool"] = "other"
+        state.write_text(json.dumps(snapshot))
+        self.assertEqual(self.run_cli("call", "docs", "review", "--arg", "document=d")[0], 6)
+
+    def test_home_restore_and_foreign_foreground(self):
+        name = "tool-docs-reviewer"
+        home = str(Path.home())
+        tab = {"name": name, "address": "t7", "state": "live", "turn": 3, "agent": "bash",
+               "labels": {"orch.tool": "docs"}, "cwd": home, "foreground": {"name": "bash", "cwd": home}}
+        state = self.td / "hc.json"
+        args = ("call", "docs", "review", "--arg", "document=d")
+        for label, cwd in [("other", home), ("docs", str(self.td))]:
+            tab["labels"]["orch.tool"], tab["foreground"]["cwd"] = label, cwd
+            state.write_text(json.dumps({"terms": {name: tab}, "calls": []}))
+            self.assertEqual(self.run_cli(*args)[0], 6)
+            self.assertFalse({"run", "send", "kill", "rm"}.intersection(c[0] for c in self.calls()))
+        tab["foreground"]["cwd"] = home
+        state.write_text(json.dumps({"terms": {name: tab}, "calls": []}))
+        self.assertEqual(self.run_cli(*args, "--id", "restored")[0], 0)
+        self.assertEqual(self.state()["terms"][name], tab)
+        self.assertFalse(any("t7" in c or name in c for c in self.calls() if c[0] in ("kill", "send", "rm")))
+        tab.update(status={"state": "idle"}, agent="codex", cwd=self.t.load("docs")[1]["workdir"],
+                   foreground={"name": "codex", "cwd": str(self.td)})
+        state.write_text(json.dumps({"terms": {name: tab}, "calls": []}))
+        self.assertEqual(self.run_cli(*args)[0], 6)
+        self.assertFalse({"run", "send", "kill", "rm"}.intersection(c[0] for c in self.calls()))
+
+    def test_profile_card_tracks_registry_edits(self):
+        self.t.refresh("docs")
+        with self.reg.open("a") as out:
+            out.write('\n[modules.docs.function_profiles]\nreview = "writer"\n')
+        os.utime(self.t.card_path("docs"), (1, 1))
+        os.utime(self.sd / "agent-service.toml", (1, 1))
+        self.assertIn("Profiles: writer > reviewer", self.run_cli("card", "docs", "review")[1])
+        os.utime(self.t.card_path("docs"), (1, 1))
+        self.assertFalse(self.t.fresh("docs", self.t.load("docs")[1]))
+        self.assertEqual(self.run_cli("call", "docs", "publish", "--arg", "task=t")[0], 5)
+
+    def test_function_profile_does_not_override_explicit_choice(self):
+        with self.reg.open("a") as out:
+            out.write('\n[modules.docs.function_profiles]\nreview = "writer"\n')
+        m = self.t.load("docs")[1]
+        fn = self.t.check_manifest(m)["review"]
+        self.assertEqual(self.t.pick_profile(m, fn, None)[0], "writer")
+        self.assertEqual(self.t.pick_profile(m, fn, "reviewer")[0], "reviewer")
+        self.assertIn("Profiles: writer > reviewer", self.t.service_card(m))
+        with self.reg.open("a") as out:
+            out.write('missing = "none"\n')
+        with self.assertRaises(SystemExit):
+            self.t.load("docs")
+
     def test_reused_shell_fails_profile_without_sending(self):
         name = "tool-docs-reviewer"
         terminal = {"name": name, "address": "t7", "state": "live", "status": None,
@@ -453,7 +596,7 @@ class Service(Base):
         os.utime(man, (time.time() + 5, time.time() + 5))
         rc, _, err = self.run_cli("call", "docs", "review", "--arg", "document=d", "--id", "n1")
         self.assertEqual(rc, 0)
-        self.assertIn("manifest changed (", err)
+        self.assertIn("service card refreshed (", err)
         self.assertIn("added `summary`", err)
         details = (pr / ".agent-tools/docs.md").read_text()
         self.assertIn("summary()", details)

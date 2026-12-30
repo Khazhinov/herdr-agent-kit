@@ -20,6 +20,25 @@ terminal labelled `herdr.space=<id>` gets a tab in that space. A space is matche
 working folder of its terminals, since its stored `folder` is the folder it was created in. A new
 space is added with `doc.set` and a version check.
 
+For `space = "module"`, Kit prefers the exact live directory, then a live subdirectory,
+then the stored folder. To distinguish MCP workers, set a unique `worker_name` of 1 to 32
+ASCII letters, digits, dots, underscores or hyphens. Service names still use the profile.
+
+Inside Herdr, Kit sends `/new` and `/clear` without the caller prefix so the runtime can
+recognize them. The request keeps its caller information. A failed reset stops dispatch.
+Omit `reset` for the runtime default. Set `reset = ""` on a module or service profile only
+if reusing the previous conversation is acceptable.
+
+On restore a worker tab may contain only a shell. After checking the module label, launch
+directory, previous turn and live foreground, the kit leaves the shell untouched and uses one
+stable alternate name. A restored shell can be in the project or home directory. Reused agents
+must still be in the registered project. Unverified tabs require manual inspection.
+Calls with a pending dialog or a busy worker never start a substitute.
+
+Set `function_profiles = { review = "writer" }` in a local service module to select the first
+profile for one function. Explicit `--profile` takes precedence. The service manifest and
+write permissions stay unchanged. Sync refreshes cards after a registry edit.
+
 ## Closing a worker
 
 For a series of revisions, use `--keep-open` on each intermediate `ask` or `call`. The next call

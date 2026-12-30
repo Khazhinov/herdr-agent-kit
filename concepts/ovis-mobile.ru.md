@@ -32,13 +32,18 @@ Herdr App. На компьютере Ovis доступен по HTTP на loopba
 [выпуска Ovis 0.5.19](https://github.com/ovis-sh/ovis/releases/tag/v0.5.19) с
 `OVIS_RUNTIME=herdr-core`.
 
-Ovis 0.5.19 требует herdr-core поколения 1 и hc от 0.1.23. Команды ниже предназначены для новой установки. Если служба уже работает, сохраните сертификаты, привязки устройств, unit и текущий каталог bin. Сверьте оба файла с релизом и проверьте в dist/build.json версию 0.5.19, ревизию `4f89e4a9521010953ed981c41ba93e6733f4ded4` и dirty=false. Обновляйте сервер и интерфейс вместе. После перезапуска ovis.service проверьте список терминалов, HTTPS и отключённый relay. При сбое верните обе части предыдущей версии.
+Для первой установки нужны Python 3, herdr-core поколения 1 (`hc` от 0.1.23) и свободный путь `bin`. Если сервер уже установлен,
+перейдите к разделу об обновлении. Не запускайте команды выпуска сертификатов повторно.
 
 <!-- install-block -->
 ```bash
 (
   set -euo pipefail
-  stage=$(mktemp -d)
+  root="$HOME/.local/share/ovis"
+  test ! -e "$root/bin"
+  test ! -L "$root/bin"
+  install -d "$root"
+  stage=$(mktemp -d "$root/.install.XXXXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
   cd "$stage"
   gh release download v0.5.19 -R ovis-sh/ovis \
@@ -47,15 +52,42 @@ Ovis 0.5.19 требует herdr-core поколения 1 и hc от 0.1.23. К
 132af4ef371b89f882fe0612f3454a8994631e335c32a2f680b318af5acd763f  ovis-server-linux-x64
 499a1f2a248dc8af65a122db0595c7f1dc1909b591020da31bf99abe32fdb0e6  ovis-dist.tar.gz
 SUMS
-  ovis_bin="$HOME/.local/share/ovis/bin"
-  install -d "$(dirname "$ovis_bin")"
-  mkdir "$ovis_bin"
-  mkdir "$ovis_bin/dist"
-  install -m 755 ovis-server-linux-x64 "$ovis_bin/ovis-server"
-  tar -xzf ovis-dist.tar.gz --no-same-owner -C "$ovis_bin/dist"
+  install -d bin/dist
+  install -m 755 ovis-server-linux-x64 bin/ovis-server
+  tar -xzf ovis-dist.tar.gz --no-same-owner -C bin/dist
+  python3 - <<'PY'
+import json
+from pathlib import Path
+
+build = json.loads(Path("bin/dist/build.json").read_bytes())
+if (build["version"] != "0.5.19" or build["dirty"] is not False
+        or build["revision"] != "4f89e4a9521010953ed981c41ba93e6733f4ded4"):
+    raise SystemExit("Unexpected Ovis web build")
+PY
+  mv -T --no-clobber bin "$root/bin"
+  test ! -e bin
 )
 ```
 <!-- /install-block -->
+
+## Обновление существующей службы
+
+1. Сверьте стабильный [релиз](https://github.com/ovis-sh/ovis/releases/latest) с
+   [требованиями herdr-core](https://github.com/ovis-sh/ovis/blob/v0.5.19/docs/guide.md#herdr-app-terminals).
+   Для Ovis 0.5.19 требуются generation 1 и `hc` 0.1.23 или новее. Сохраните список адресов из
+   `hc ls --json`. Снимите закрытую резервную копию каталога `bin`, настроек
+   `~/.config/ovis` с TLS и сопряжениями, а также файла пользовательской службы.
+2. Проверьте SHA-256 сервера и архива интерфейса одного тега по данным релиза и
+   `ovis-server.SHA256SUMS`. Подготовьте новую пару в пустом каталоге на той же файловой
+   системе. Проверьте version, revision и dirty в `dist/build.json`. Приведённые выше
+   хеши и ревизия относятся только к 0.5.19.
+3. Замените `bin` целиком с возможностью обратного обмена каталогов. Перезапустите только
+   `systemctl --user restart ovis.service`. Сверьте версию в `/api/health`, SHA установленного
+   сервера, сборку интерфейса и проверки HTTP и HTTPS ниже. Сравните идентификаторы панелей
+   `/api/session` с адресами терминалов, которые оставались активными в обоих снимках `hc`.
+   Убедитесь, что relay выключен. Если обновление не прошло проверку, верните сохранённую
+   пару, перезапустите эту же службу и проверьте исходную версию. Оставьте ядро и вкладки
+   запущенными.
 
 ## Настройка HTTPS и запуск службы
 
@@ -140,7 +172,7 @@ curl --noproxy '*' -sS --cacert "$HOME/.config/ovis/tls/root.crt" \
 В ответе проверки должны быть `runtime: herdr-core`, разрешённое подключение к терминалам и
 состояние relay `off`. Запрос к API сессий по LAN без сопряжения должен вернуть `401`.
 Откройте `http://localhost:7317` на компьютере и проверьте, что видны существующие вкладки Herdr App.
-Если relay уже включали, выключите **Let this PC be reached from anywhere** на вкладке **Ovis relay**.
+Если relay уже включали, выключите **Let this PC be reached from anywhere** в **Ovis relay > More settings**.
 Отключение службы аккаунтов в параметрах запуска само по себе не выключает ранее запущенный relay.
 
 ## Сопряжение Android и установка веб-приложения
@@ -148,7 +180,9 @@ curl --noproxy '*' -sS --cacert "$HOME/.config/ovis/tls/root.crt" \
 1. Перенесите `Ovis-Home-WiFi.crt` из WSL на телефон. В Android найдите
    **Установить сертификат > Сертификат CA** и убедитесь, что **Ovis Home Wi-Fi** появился в
    пользовательских сертификатах.
-2. На компьютере откройте настройки устройств Ovis и выберите привязку по коду для локальной сети. Используйте шестизначный код устройства. Оставьте облачный relay выключенным.
+2. На компьютере откройте `http://localhost:7317` и **Settings > PCs & devices > Add a connection**.
+   Нажмите **Pair with a code** на карточке **Ovis relay** или в **SSH**, если relay недоступен.
+   Для локального HTTPS используйте шестизначный код устройства. Оставьте облачный relay выключенным.
 3. На телефоне откройте `https://YOUR_WSL_LAN_IPV4:7318` в Chrome и введите шесть цифр.
    Явно укажите `https://`. Откройте существующую вкладку Herdr для проверки.
 4. Когда Chrome примет HTTPS, установите PWA через **⋮ > Установить приложение**. Название пункта
@@ -157,7 +191,8 @@ curl --noproxy '*' -sS --cacert "$HOME/.config/ovis/tls/root.crt" \
    осталось, посмотрите текст ошибки Chrome. Сверьте отпечаток CA на телефоне с выводом
    `openssl x509 -in ~/.config/ovis/tls/root.crt -noout -fingerprint -sha256`, а также проверьте
    IP-адрес и срок сертификата. Через предупреждение можно открыть вкладку, но сервис-воркерам
-   и установке PWA нужен доверенный HTTPS. Сопряжение и установка PWA проверены на Android.
+   и установке PWA нужен доверенный HTTPS. Сопряжение и установку PWA проверяли на Android
+   ранее. После обновления до 0.5.19 проверяли только сервер.
    В нашем случае PWA установилась после полного перезапуска Chrome с уже импортированным CA.
    [HTTPS в локальной сети в документации Ovis](https://github.com/ovis-sh/ovis/blob/v0.5.19/docs/guide.md#on-your-lan-over-https) ·
    [Установка веб-приложений в Chrome](https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid&hl=ru)

@@ -28,7 +28,8 @@ allow_write = false
 # Optional: effort = "low" (claude, codex), passed with the runtime's effort flag.
 # Optional overrides:
 # command = ["some-agent", "--model", "small"]   # full argv; overrides runtime and model
-# reset = "/clear"                               # text that starts a fresh conversation
+# worker_name = "tool-github-review"              # optional unique MCP terminal name
+# reset = "/clear"                               # omit for the runtime default, "" disables reset
 # mcp_config = ".agent/mcp.json"                 # file relative to workdir; shape detected from content
 # Extra worker rules: local/modules/<module>.md. Tool card: local/cards/<module>.md (refresh).
 
@@ -41,6 +42,8 @@ workdir = "~/tool-agents/docs"
 # manifest = "agent-service.toml"                # file relative to workdir
 allow_write = false
 space = "module"   # long tasks are easier to follow in the repository's own space
+# Optional first profile for a function. An explicit --profile still wins.
+# function_profiles = { review = "writer" }
 # Machine override of a manifest profile, for example when a model is renamed or a runtime is missing:
 # [modules.docs.profiles.reviewer]
 # runtime = "claude"

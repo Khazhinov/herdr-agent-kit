@@ -67,6 +67,10 @@ For revisions, add `--keep-open` to intermediate calls from the same terminal. U
 module and profile without that flag for the last call. For `--async`, collect the answer
 with `wait` or `result`. See [cleanup and exceptions](concepts/herdr-calls.md).
 
+If Herdr restores a worker tab as a shell, Kit leaves it alone and checks whether it can
+use a replacement. Existing registries work without edits. See the [registry example](registry.example.toml)
+for optional MCP worker names, conversation resets and local service profile choices.
+
 ## Environment
 
 | Variable | Default | Old name, still read |

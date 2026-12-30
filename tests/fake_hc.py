@@ -51,6 +51,9 @@ elif cmd == "connect":
     req = json.loads(sys.stdin.readline())
     if req["method"] == "doc.get":
         res = s["doc"]
+    elif req["method"] == "terminal.send":
+        s.setdefault("controls", []).append(req["params"])
+        res = {"started": False, "turn": 0}
     elif req["params"]["version"] != s["doc"]["version"]:
         res = None
     else:
