@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11 - 2026-12-31
+
+- Restore left-aligned periods and percentages above Herdr quota bars. Align reset times to the right and include the date in wider cells. Keep the compact row height.
+
 ## 0.1.10 - 2026-12-31
 
 - Filter the folder tree by favorite spaces in Herdr App and Ovis. Keep space names in Agents, shorten desktop quota rows and open mobile limits from the sidebar footer. Star spaces from their menus when upgrading from terminal favorites.

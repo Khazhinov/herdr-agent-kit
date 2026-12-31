@@ -36,7 +36,9 @@ gone is dropped from its group once its machine's layout is readable again.
 One row per agent: its icon, name and every usage window the runtime reports (5h, 7d, a month, a
 spend cap), each a percent with a thin bar. The color follows usage: green, then the theme's
 working color from 70%, blocked color from 90%. Each model uses one 20 px row.
-Cells at least 104 px wide show the local reset weekday and 24-hour time beside the percentage.
+The period and percentage sit at the left edge above each bar. Cells at least 104 px wide
+show the local reset weekday and 24-hour time at the right edge. At 128 px or wider the
+numeric date appears between them in the system's month and day order.
 Hover over a cell at any width for the full reset date and time.
 The mod reads regional settings once
 from `Get-Culture` on Windows, `locale -k LC_TIME` elsewhere, because the mod engine has no `Intl`.
