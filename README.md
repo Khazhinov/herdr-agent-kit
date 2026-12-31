@@ -72,6 +72,12 @@ If Herdr restores a worker tab as a shell, Kit leaves it alone and checks whethe
 use a replacement. Existing registries work without edits. See the [registry example](registry.example.toml)
 for optional MCP worker names, conversation resets and local service profile choices.
 
+For a long MCP request, run `./tool_ask.py ask MODULE "request" --async --timeout 1800`.
+Save the printed ID and run `./tool_ask.py wait MODULE ID --timeout 1800` or
+`./tool_ask.py result MODULE ID`. After a synchronous timeout use the same ID with
+`wait`. The worker may still be running. Each new request needs a fresh ID.
+Only an explicit startup rejection permits an automatic send retry.
+
 ## Environment
 
 | Variable | Default | Old name, still read |

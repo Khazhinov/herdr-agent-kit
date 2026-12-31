@@ -46,6 +46,51 @@ class Base(unittest.TestCase):
 
 
 class Ask(Base):
+    def test_startup_refusal_is_the_only_retriable_send(self):
+        from unittest.mock import patch
+        busy = RuntimeError("t1 is still starting: its output has not settled")
+        for errors, turns, count, ok in [([busy, None], [1, 1], 2, True),
+                                          ([busy], [1, 2], 1, False),
+                                          ([busy] * 5, [1] * 5, 5, False),
+                                          ([RuntimeError("timeout")], [1], 1, False)]:
+            with patch.object(self.t, "worker_ready", side_effect=[{"turn": n} for n in turns]), \
+                 patch.object(self.t, "hc", side_effect=errors) as hc, patch("time.sleep"):
+                if ok:
+                    self.assertEqual(self.t.send("test", "t1", None, "request"), 1)
+                else:
+                    with self.assertRaises(self.t.ProfileFailed):
+                        self.t.send("test", "t1", None, "request")
+                self.assertEqual(hc.call_count, count)
+
+    def test_pending_task_id_is_reserved_before_send(self):
+        self.t.reserve_task("github", "pending")
+        with self.assertRaisesRegex(SystemExit, "already used"):
+            self.run_cli("ask", "github", "List", "--id", "pending")
+        self.assertFalse((self.td / "hc.json").exists())
+
+    def test_timeout_can_be_collected_without_resending(self):
+        from unittest.mock import patch
+        with patch.object(self.t, "await_answer", return_value="timeout"):
+            rc, _, err = self.run_cli("ask", "github", "List", "--id", "slow")
+        self.assertEqual(rc, 1)
+        self.assertIn("wait github slow", err)
+        sends = [c for c in self.calls() if c[0] == "send"]
+        self.assertTrue(sends)
+        self.assertEqual(self.run_cli("wait", "github", "slow", "--timeout", "10")[0], 0)
+        self.assertEqual(sends, [c for c in self.calls() if c[0] == "send"])
+
+    def test_async_ask_rejoins_worker_without_resending(self):
+        rc, out, err = self.run_cli("ask", "github", "List", "--async", "--id", "long")
+        self.assertEqual((rc, out.strip()), (0, "long"), err)
+        sends = [c for c in self.calls() if c[0] == "send"]
+        self.assertEqual(self.run_cli("wait", "github", "long", "--timeout", "10")[0], 0)
+        self.assertEqual(sends, [c for c in self.calls() if c[0] == "send"])
+        self.assertFalse(self.state()["terms"])
+
+        with self.assertRaisesRegex(SystemExit, "already used"):
+            self.run_cli("ask", "github", "List", "--id", "long")
+        self.assertFalse(self.state()["terms"])
+
     def test_ask_starts_worker_and_returns_answer(self):
         rc, out, err = self.run_cli("ask", "github", "List open PRs", "--id", "r1")
         self.assertEqual(rc, 0, err)
@@ -140,7 +185,7 @@ class Ask(Base):
         for reset in ("/new", "/clear"):
             with self.subTest(reset=reset):
                 self.reg.write_text(registry.replace("[modules.github]", f'[modules.github]\nreset = "{reset}"'))
-                self.assertEqual(self.run_cli("ask", "github", "list issues", "--id", "bare")[0], 0)
+                self.assertEqual(self.run_cli("ask", "github", "list issues", "--id", "bare-" + reset[1:])[0], 0)
                 control = self.state()["controls"][-1]
                 self.assertEqual((control["terminal"], control["text"]), ("t1", reset))
                 self.assertNotIn("caller", control)

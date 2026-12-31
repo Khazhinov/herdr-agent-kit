@@ -19,7 +19,7 @@ Projects
   tool_ask.py snippet MODULE...               print the files `link` writes
 
 Calls
-  tool_ask.py ask MODULE "REQUEST" [--keep-open] [--write] [--timeout S] [--id ID] [--space caller|module]
+  tool_ask.py ask MODULE "REQUEST" [--async] [--keep-open] [--write] [--timeout S] [--id ID] [--space caller|module]
   tool_ask.py call MODULE FUNCTION [--arg NAME=VALUE]... [--profile P] [--write] [--async] [--keep-open]
                    [--timeout S] [--id ID] [--space caller|module]               --async prints a task id
   tool_ask.py result MODULE TASK | wait MODULE TASK [--timeout S]               state of an --async call
@@ -859,8 +859,18 @@ def send(name, address, reset, text):
         except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
             raise ProfileFailed(f"{name} reset failed: {e}") from e
         t = worker_ready(name, address)
-    hc("send", address, text, "--json")
-    return t.get("turn", 0)
+    for delay in (0.25, 0.5, 1, 2, None):
+        try:
+            hc("send", address, text, "--json")
+            return t.get("turn", 0)
+        except RuntimeError as e:
+            # Only this explicit startup refusal guarantees non-delivery.
+            if delay is None or "is still starting: its output has not settled" not in str(e):
+                raise ProfileFailed(f"{name} send failed: {e}") from e
+            time.sleep(delay)
+            now = worker_ready(name, address)
+            if any(t.get(k) != now.get(k) for k in ("address", "name", "turn", "labels")):
+                raise ProfileFailed(f"{name} changed during startup")
 
 
 def marker(out):
@@ -900,10 +910,22 @@ def screen_tail(name, lines=15):
 
 
 def new_id(rid):
-    rid = rid or time.strftime("%Y%m%d-%H%M%S")
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", rid):
+    rid = rid or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8]
+    if rid in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]+", rid):
         raise SystemExit("invalid --id")
     return rid
+
+
+def reserve_task(module, rid):
+    # Reserve before contacting a worker, including simultaneous callers.
+    rid = new_id(rid)
+    if not (CACHE / module / f"{rid}.md").exists():
+        try:
+            (CACHE / module / rid).mkdir(parents=True)
+            return rid
+        except FileExistsError:
+            pass
+    raise SystemExit("task id already used; use wait or result, or a new --id")
 
 
 def extra_rules(module):
@@ -911,7 +933,7 @@ def extra_rules(module):
     return " " + " ".join(extra.read_text().split()) if extra.exists() else ""
 
 
-def ask(module, request, write=False, timeout=300, rid=None, space=None, keep_open=False):
+def ask(module, request, write=False, timeout=300, rid=None, space=None, keep_open=False, async_=False):
     reg, m = load(module)
     if m["kind"] != "mcp":
         raise SystemExit(f"module {module} is a service: use `call {module} <function>` (see `card {module}`)")
@@ -921,6 +943,8 @@ def ask(module, request, write=False, timeout=300, rid=None, space=None, keep_op
         return 5
     if not mcp_probe.servers(m["workdir"], m["runtime"], m.get("mcp_config")):
         raise SystemExit(f"{m['workdir']}: no MCP servers found (runtime {m['runtime']}, mcp_config {m.get('mcp_config')})")
+    rid = reserve_task(module, rid)
+    out = CACHE / module / f"{rid}.md"
     name = worker_name(module, m)
     try:
         name = worker_slot(name, module, m["workdir"])
@@ -931,10 +955,6 @@ def ask(module, request, write=False, timeout=300, rid=None, space=None, keep_op
     if status_of(t) in ("working", "blocked"):
         print(f"{name} is {status_of(t)}; one request at a time", file=sys.stderr)
         return 3
-    rid = new_id(rid)
-    out = CACHE / module / f"{rid}.md"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.unlink(missing_ok=True)
     rules = RULES.format(servers=", ".join(m["mcp"]) or "this folder", mark=WRITE_MARK, extra=extra_rules(module))
     text = (f"{rules}\n\n{request}\n\n" + (f"{WRITE_MARK}: exactly the change named above.\n" if write else
                                            "Read-only: change nothing.\n")
@@ -946,7 +966,14 @@ def ask(module, request, write=False, timeout=300, rid=None, space=None, keep_op
     except ProfileFailed as e:
         print(e, file=sys.stderr)
         return 1
+    task.update(at=t0, terminal=name, module=module, id=rid, answer=str(out), deadline=t0 + timeout)
+    publish_task(task)
+    if async_:
+        print(rid)
+        return 0
     state = await_answer(name, out, t0 + timeout, task["turn"])
+    if state == "timeout":
+        print(f"Continue with wait {module} {rid} --timeout 1800", file=sys.stderr)
     audit({"at": time.time(), "module": module, "id": rid, "result": last_line(out), "seconds": round(time.time() - t0)})
     rc = report(name, out, state)
     cleanup(dict(task, terminal=name, module=module), state)
@@ -1015,6 +1042,9 @@ def call(module, fname, pairs, profile=None, write=False, async_=False, timeout=
               file=sys.stderr)
         return 5
     pname, p, rest, others = pick_profile(m, fn, profile)
+    rid = reserve_task(module, rid)
+    d = CACHE / module / rid
+    out = d / "answer.md"
     name = profile_terminal(module, pname)
     try:
         name = worker_slot(name, module, m["workdir"])
@@ -1024,11 +1054,6 @@ def call(module, fname, pairs, profile=None, write=False, async_=False, timeout=
     if status_of(t) in ("working", "blocked"):
         print(f"{name} is {status_of(t)}; one request at a time", file=sys.stderr)
         return 3
-    rid = new_id(rid)
-    d = CACHE / module / rid
-    d.mkdir(parents=True, exist_ok=True)
-    out = d / "answer.md"
-    out.unlink(missing_ok=True)
     timeout = timeout or fn.get("timeout", 1800)
     rules = SERVICE_RULES.format(
         writes=", ".join(fn.get("writes", [])) or "nowhere (this function changes no files)",
@@ -1047,12 +1072,10 @@ def call(module, fname, pairs, profile=None, write=False, async_=False, timeout=
         task.update(dispatch(name, module, t["address"], reset_of(p), text, keep_open))
     except ProfileFailed as e:
         return profile_failed(pname, others, e)
-    # The watcher can run wait immediately. Publish the task before starting it.
-    (d / "task.json").write_text(json.dumps(task, ensure_ascii=False, indent=1))
+    publish_task(task)
     if async_:
         task["watcher"] = watcher(task)
-        (d / "task.tmp").write_text(json.dumps(task, ensure_ascii=False, indent=1))
-        (d / "task.tmp").replace(d / "task.json")
+        publish_task(task)
     audit({k: v for k, v in task.items() if k != "deadline"})
     if async_:
         print(rid)
@@ -1061,6 +1084,12 @@ def call(module, fname, pairs, profile=None, write=False, async_=False, timeout=
                   f"(`hc wait --children any`)", file=sys.stderr)
         return 0
     return finish(task, await_answer(name, out, t0 + timeout, task["turn"]))
+
+
+def publish_task(task):
+    d = CACHE / task["module"] / task["id"]
+    (d / "task.tmp").write_text(json.dumps(task, ensure_ascii=False, indent=1))
+    (d / "task.tmp").replace(d / "task.json")
 
 
 def watcher(task):
@@ -1089,7 +1118,7 @@ def finish(task, state):
     audit({"at": time.time(), "module": task["module"], "id": task["id"], "result": last_line(task["answer"]),
            "seconds": round(time.time() - task["at"])})
     cleanup(task, state)
-    if state in ("gone", "silent"):
+    if state in ("gone", "silent") and "profile" in task:
         return profile_failed(task["profile"], task["others"], f"{task['terminal']} ended without an answer")
     return report(task["terminal"], Path(task["answer"]), state)
 
@@ -1145,6 +1174,7 @@ def main(argv=None):
     s.add_argument("request")
     s.add_argument("--write", action="store_true")
     s.add_argument("--keep-open", action="store_true", help="retain this conversation for the next call")
+    s.add_argument("--async", dest="async_", action="store_true")
     s.add_argument("--timeout", type=int, default=300)
     s.add_argument("--id")
     s.add_argument("--space", choices=SPACES)
@@ -1230,7 +1260,7 @@ def main(argv=None):
             print(f"===== {PROJECT_DIR}/{name}\n{text}")
         return 0
     if a.cmd == "ask":
-        return ask(a.module, a.request, a.write, a.timeout, a.id, a.space, a.keep_open)
+        return ask(a.module, a.request, a.write, a.timeout, a.id, a.space, a.keep_open, a.async_)
     if a.cmd == "call":
         return call(a.module, a.function, a.arg, a.profile, a.write, a.async_, a.timeout, a.id, a.space, a.keep_open)
     if a.cmd == "result":

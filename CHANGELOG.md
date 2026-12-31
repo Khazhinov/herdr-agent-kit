@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0 - 2026-12-31
+
+- Support asynchronous MCP requests with `ask --async`, `wait` and `result`. Resume a timed-out request by ID without resending. Use a fresh ID for each new request.
+- Retry an explicit Herdr startup rejection with bounded backoff. Keep uncertain deliveries and busy workers out of the retry path.
+
 ## 0.1.12 - 2026-12-31
 
 - Show quota percentages on the left and periods and smaller reset timestamps on the right in Herdr App and Ovis. Match the Ovis limits popover to the sidebar width.
