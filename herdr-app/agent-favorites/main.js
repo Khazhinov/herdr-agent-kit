@@ -1,45 +1,10 @@
 // Derived from the Herdr App agents mod (Apache License 2.0, Herdr).
-// Changes: shared terminal favorites, a filter, row menus and folder trails.
+// Changes: mark agents in favorite spaces and keep the mod's own sort menu.
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { hc, notify, agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
-
-const star = (size, color) => svg("mods/agent-favorites/star.svg").size(size).flex_none().text_color(color);
-
-function folderPath(groups, space) {
-  const path = [];
-  const seen = new Set();
-  let item = groups.find(g => g.spaces?.includes(space));
-  while (item && !seen.has(item.id)) {
-    seen.add(item.id);
-    path.unshift(item.name);
-    item = item.parent && groups.find(g => g.id === item.parent);
-  }
-  return path.join(" › ");
-}
-
-function favoriteMenu(t, address) {
-  const active = terminals().find(a => a.address === address)?.labels?.["kit.favorite"] === "1";
-  return h_flex().size_full().bg(t.popover).p(5).child(h_flex().id("favorite-action")
-    .w_full().h(34).items_center().gap(8).px(8).rounded(6).cursor_pointer()
-    .text_size(13).text_color(t.foreground).hover(el => el.bg(t.hover))
-    .on_click((_e, cx) => {
-      const overlay = props().overlay;
-      cx.spawn(async () => {
-        try {
-          const result = await hc(["label", address, "kit.favorite=" + (active ? "" : "1")]);
-          if (result.code !== 0) throw new Error("Terminal unavailable");
-        } catch {
-          notify({ title: "Could not update favorites", level: "error" });
-        }
-        closeOverlay(overlay);
-      });
-    })
-    .child(star(14, active ? t.blocked : t.dim))
-    .child(active ? "Remove from favorites" : "Add to favorites"));
-}
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -120,7 +85,7 @@ function icon(p, size, color) {
 
 export default class Agents extends View {
   init(_props, cx) {
-    if (props()?.sortMenu || props()?.favoriteTarget) return;
+    if (props()?.sortMenu) return;
     this.folded = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
     try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
@@ -259,24 +224,21 @@ export default class Agents extends View {
   render(cx) {
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
-    if (props()?.favoriteTarget) return favoriteMenu(t, props().favoriteTarget);
     const collapsed = narrow();
     const sort = sortOf();
+    const stars = new Set(shared("kit.space-favorites") ?? []);
     let list = agents();
+    const multipleMachines = new Set(list.map(a => a.address.includes("/") ? a.address.split("/")[0] : "")).size > 1;
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
     this.migratePins(all);
-    const folders = shared("space-groups")?.groups ?? [];
-    const stars = new Set(all.filter(a => a.labels?.["kit.favorite"] === "1").map(a => a.address));
-    const total = list.filter(a => stars.has(a.address)).length;
-    const only = this.favoritesOnly && !collapsed;
     const shown = focused()?.agent;
     const now = Date.now();
     this.track(list, now);
     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
     // it, it gets no row of its own, unless it's pinned.
     const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
-    list = list.filter((a) => only ? stars.has(a.address) : a.pinned || stars.has(a.address) || !nested.has(a.address));
+    list = list.filter((a) => a.pinned || !nested.has(a.address));
     const tabCounts = new Map();
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     const byPriority = sort.id === "priority";
@@ -291,7 +253,7 @@ export default class Agents extends View {
     setAgentOrder(list.map((a) => a.address));
 
     const withKids = (a, i) => {
-      const subs = collapsed || only ? [] : this.tree(all, a.address).filter(s => !stars.has(s.t.address));
+      const subs = collapsed ? [] : this.tree(all, a.address);
       const r = row(a, i, subs);
       if (this.folded.has(a.address)) return [r];
       return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority))];
@@ -363,7 +325,6 @@ export default class Agents extends View {
           .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
       }
-      const path = folderPath(folders, a.space);
       const when = this.since(a);
       const idle = a.status === "idle" && !a.focused;
       const isPinned = a.pinned;
@@ -390,9 +351,8 @@ export default class Agents extends View {
       const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
       return h_flex()
         .id(`ag-${a.address}`)
-        .on_mouse_down("right", () => openOverlay({ mod: "agent-favorites", kind: "popup", width: 214, height: 44, props: { favoriteTarget: a.address } }))
         .px(8)
-        .h(path ? 42 : 30)
+        .h(30)
         .flex_none()
         .rounded(8)
         .items_center()
@@ -412,13 +372,12 @@ export default class Agents extends View {
             this.folded.has(a.address) ? this.folded.delete(a.address) : this.folded.add(a.address);
             cx.notify();
           })).child(pic)))
-        .child(v_flex().flex_1().min_w(0).line_height(1.15)
-          .child(h_flex().min_w(0).gap(5).items_center()
-          .when(stars.has(a.address), el => el.child(star(12, t.blocked)))
-          .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))
+        .child(h_flex().id("agent-title-" + a.address).flex_1().min_w(0).gap(5).items_center()
+          .tooltip([machine, a.space_name, more].filter(Boolean).join(" · "))
+          .when(stars.has(a.space), el => el.child(svg("mods/agent-favorites/star.svg").size(11).flex_none().text_color("#d9a441")))
+          .child(div().min_w(0).max_w(full && more ? (multipleMachines ? 120 : 165) : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))
           .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`))))
-          .when(Boolean(path), el => el.child(div().id("trail-" + a.address).truncate().text_size(10.5).text_color(t.muted).tooltip(path).child(path))))
-        .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
+        .when(multipleMachines && Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
         .when(this.hovered === a.address, el => el.child(pin))
         .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
@@ -483,13 +442,7 @@ export default class Agents extends View {
             .flex_none()
             .items_center()
             .justify_between()
-            .child(div().text_size(11.5).font_medium().text_color(t.dim).child(only ? "Favorites" : "Agents"))
-            .child(h_flex().id("ag-favorites").gap(4).px(6).h(21).items_center().rounded(5)
-              .cursor_pointer().text_size(11).text_color(t.muted)
-              .when(only, el => el.bg(t.selected)).hover(el => el.bg(t.hover))
-              .tooltip(only ? "Show all agents" : "Show favorites")
-              .on_click((_e, cx) => { this.favoritesOnly = !only; cx.notify(); })
-              .child(star(14, only || total ? t.blocked : t.dim)).child(String(total)))
+            .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Agents"))
             .child(
               div()
                 .id("ag-sort")
@@ -503,7 +456,7 @@ export default class Agents extends View {
         ),
       )
       .when(list.length === 0 && !collapsed, (el) =>
-        el.child(div().px(12).text_size(12).text_color(t.dim).child(only ? "Right-click an agent to add it to favorites." : "No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.")),
+        el.child(div().px(12).text_size(12).text_color(t.dim).child("No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.")),
       )
       .child(v_flex().id("ag-list").flex_1().min_h(0).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").children(rows))
       .when(collapsed, (el) =>

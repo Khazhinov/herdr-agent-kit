@@ -37,7 +37,9 @@ Install the [Herdr App mods](../concepts/herdr-app-mods.md) first for the sideba
 - `OVIS_AGENT_LIMITS_SCRIPT` is the absolute path of the trusted Kit `limits.py` used by agent-limits. It runs as the service user. The machine and script must match the mod source configuration.
 - For the optional Chat fix, set `OVIS_CODEX_SEND_NOW_INTERRUPT=0` to avoid Escape during a working turn. Without it the host keeps its original behavior.
 
-Open the agent's menu to add a star. The phone header and sidebar footer open the same favorites. Tap a name to focus it or its star to remove it. Stars belong to the live terminal and are shared with Herdr App. They expire with that terminal. Folder edits happen in Herdr App. Watch-only and bridged clients do not get these controls. The gauge opens grouped limits with reset dates in the browser's time zone. Cached samples can appear during refresh.
+Open a space menu to add or remove a star. An agent menu changes the favorite for its entire space. The star in the sidebar footer filters the existing tree, keeping the parent folders visible. Tap again to restore the full tree. The agent list stays visible with space names. Stars are shared with Herdr App and survive closing an agent. Edit folders in Herdr App.
+
+The gauge beside the star opens grouped limits above the footer, independently of the height of the agent list. Dates use the browser's time zone. Cached samples can appear during refresh. Watch-only and bridged clients do not get these controls.
 
 A single identifiable queued message can be recalled and sent after its draft matches. An ambiguous draft stays untouched. Terminal confirmation relies on a new matching completed transcript item. An identical manual message can be indistinguishable. Check the terminal before retrying an unconfirmed message.
 

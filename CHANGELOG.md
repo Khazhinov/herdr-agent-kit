@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.10 - 2026-12-31
+
+- Filter the folder tree by favorite spaces in Herdr App and Ovis. Keep space names in Agents, shorten desktop quota rows and open mobile limits from the sidebar footer. Star spaces from their menus when upgrading from terminal favorites.
+
 ## 0.1.9 - 2026-12-31
 
 - Share favorite agents and folder paths across Herdr App and Ovis. Add separate, reversible source patches for the Ovis 0.5.19 sidebar and Agy/Codex Chat fixes, with installation guides in English and Russian.

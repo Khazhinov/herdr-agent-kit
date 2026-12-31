@@ -4,7 +4,7 @@
 // Data: herdr-agent-kit's limits.py, run where the kit lives (`source.json`,
 // written by the installer: { "on": machine or null, "argv": [...] }). Which
 // agents are shown is the kit's `[limits]` setting, not this file.
-// Each window shows when it resets, in the system's date and time format; an
+// Hover a window for its reset in the system's date and time format; an
 // agent with limit resets to spend (Codex grants them) shows their count.
 // Click the header to refresh now.
 
@@ -56,17 +56,6 @@ function fmt(pattern, d) {
     quoted !== undefined ? quoted : { HH: two(h), H: String(h), hh: two(h % 12 || 12), h: String(h % 12 || 12),
       mm: two(d.getMinutes()), tt: h < 12 ? FMT.am : FMT.pm, MMMM: FMT.months[d.getMonth()],
       MMM: FMT.months[d.getMonth()], dd: two(d.getDate()), d: String(d.getDate()) }[m]).trim();
-}
-
-// Keep the weekday and time even across a week boundary.
-function when(ts, width) {
-  const d = new Date(ts * 1000);
-  const day = FMT.days[d.getDay()];
-  if (width < 86) return `${day} ${fmt("HH:mm", d)}`;
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const date = fmt("dd", d);
-  const stamp = FMT.monthDay.indexOf("M") < FMT.monthDay.indexOf("d") ? `${month}/${date}` : `${date}.${month}`;
-  return `${day} ${stamp} ${fmt(width < 110 ? "HH:mm" : FMT.time, d)}`;
 }
 
 function full(ts) {
@@ -134,10 +123,13 @@ export default class AgentLimits extends View {
     return v_flex().id(key).w(width).flex_none().items_center().gap(1).tooltip(tip)
       .child(h_flex().gap(4).text_size(10.5).line_height(1.05).items_center()
         .child(div().text_color(t.dim).child(w.name))
-        .child(div().text_color(known ? t.foreground : t.dim).child(known ? `${value}%` : "new")))
+        .child(div().text_color(known ? t.foreground : t.dim).child(known ? value + "%" : "new"))
+        .when(Boolean(at) && width >= 104, el => {
+          const d = new Date(at * 1000);
+          return el.child(div().text_size(10).text_color(t.dim).child(FMT.days[d.getDay()] + " " + fmt("HH:mm", d)));
+        }))
       .child(div().h(3).w_full().rounded(2).bg(t.hover)
-        .when(known, (el) => el.child(div().h_full().rounded(2).bg(this.tone(t, w.used)).w(Math.max(2, (width * Math.min(100, value)) / 100)))))
-      .child(div().h(11).line_height(1.05).text_size(10).text_color(t.dim).child(at ? when(at, width) : ""));
+        .when(known, (el) => el.child(div().h_full().rounded(2).bg(this.tone(t, w.used)).w(Math.max(2, (width * Math.min(100, value)) / 100)))));
   }
 
   mark(a, t) {
@@ -175,7 +167,7 @@ export default class AgentLimits extends View {
           const isFirst = ri === 0;
           const isLast = ri === a.rows.length - 1;
           const isTextOnly = Boolean(r.text) && (!r.windows || r.windows.length === 0);
-          const rowH = isTextOnly ? 22 : 28;
+          const rowH = 20;
           const half = Math.floor(rowH / 2);
           const gutter = isFirst
             ? h_flex().id(`limit-name-${a.id}`).w(lead).h(rowH).flex_none().items_center().justify_center().tooltip(tip)
@@ -208,7 +200,7 @@ export default class AgentLimits extends View {
     const cells = h_flex().gap(8).items_center()
       .when(!a.windows.length, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(a.error ? "no data" : "-")))
       .children(a.windows.map((w, i) => this.cell(w, now, t, `limit-${a.id}-${i}`, show, a.windows.length === 1 ? singleWidth : width)));
-    return h_flex().id(`limit-${a.id}`).h(30).flex_none().px(8).gap(8).items_center().rounded(8)
+    return h_flex().id(`limit-${a.id}`).h(20).flex_none().px(8).gap(8).items_center().rounded(8)
       .when(Boolean(stale), (el) => el.opacity(0.55))
       .child(h_flex().id(`limit-name-${a.id}`).w(lead).flex_none().items_center().justify_center().tooltip(tip)
         .child(this.mark(a, t)))
@@ -239,9 +231,9 @@ export default class AgentLimits extends View {
     const width = Math.max(0, Math.floor((barArea - 8 * (n - 1)) / n));
     const singleWidth = 2 * width + 8;
     const cols = { lead: lead - slot, slot, hasGrouped, tagW, width, singleWidth };
-    return v_flex().id("root").size_full().min_h(0).bg(t.chrome).pb(6)
+    return v_flex().id("root").size_full().min_h(0).bg(t.chrome).pb(4)
       .on_size_change((size, cx) => { if (Math.abs(size.width - this.width) > 1) { this.width = size.width; cx.notify(); } })
-      .child(h_flex().id("limits-head").h(rail ? 14 : 28).flex_none().pl(rail ? 0 : 16).pr(rail ? 0 : 10).items_center().text_size(11.5).text_color(t.dim)
+      .child(h_flex().id("limits-head").h(rail ? 14 : 20).flex_none().pl(rail ? 0 : 16).pr(rail ? 0 : 10).items_center().text_size(11.5).text_color(t.dim)
         .when(rail, (el) => el.justify_center().child(div().w(20).h(1).bg(t.border)))
         .cursor_pointer().on_click((_e, cx) => this.refresh(cx))
         .tooltip(this.error ?? "Click to refresh")

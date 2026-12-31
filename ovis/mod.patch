@@ -1,9 +1,9 @@
 diff --git a/apps/host/herdr-host/mods.test.ts b/apps/host/herdr-host/mods.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..19b75148c35df8cb964558bfb542a2a112c133d3
+index 0000000000000000000000000000000000000000..4153d830473eee88b629c3cd11ef3ec51ea50c7f
 --- /dev/null
 +++ b/apps/host/herdr-host/mods.test.ts
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,44 @@
 +import { expect, test } from "bun:test";
 +import { folders } from "./mods.ts";
 +
@@ -13,15 +13,50 @@ index 0000000000000000000000000000000000000000..19b75148c35df8cb964558bfb542a2a1
 +  expect(folders([item], "dev2")).toEqual([]);
 +  expect(folders(undefined, "")).toEqual([]);
 +});
++
++import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { herdrMods, setFavorite } from "./mods.ts";
++
++test("stars survive a session change, keep other machines and fail closed on damaged data", async () => {
++  const home = await mkdtemp(join(tmpdir(), "space-stars-"));
++  const env = { OVIS_RUNTIME: "herdr-core", OVIS_HERDR_MACHINE: "dev", OVIS_HERDR_APP_HOME: home, OVIS_HC_MACHINE: "" };
++  const previous = Object.keys(env).map((key) => [key, process.env[key]] as const);
++  Object.assign(process.env, env);
++  try {
++    const path = join(home, "space-favorites.json");
++    expect((await herdrMods("groups")).favorites).toBeUndefined();
++    await mkdir(join(home, "mods/space-groups"), { recursive: true });
++    for (const name of ["main.js", "star.svg"]) await writeFile(join(home, "mods/space-groups", name), "");
++    expect((await herdrMods("groups")).favorites).toEqual([]);
++    await writeFile(path, '["other/s1","dev/a/b"]');
++    expect(await setFavorite("other/s1", true)).toBe(false);
++    await Promise.all([setFavorite("s1", true), setFavorite("s2", true)]);
++    expect((await herdrMods("groups")).favorites?.sort()).toEqual(["s1", "s2"]);
++    await setFavorite("s1", false);
++    expect(JSON.parse(await readFile(path, "utf8"))).toEqual(["other/s1", "dev/a/b", "dev/s2"]);
++    await writeFile(path, "{}");
++    expect((await herdrMods("groups")).favorites).toBeUndefined();
++    await expect(setFavorite("s2", true)).rejects.toThrow();
++    expect(await readFile(path, "utf8")).toBe("{}");
++  } finally {
++    for (const [key, value] of previous) {
++      if (value === undefined) delete process.env[key];
++      else process.env[key] = value;
++    }
++    await rm(home, { recursive: true });
++  }
++});
 diff --git a/apps/host/herdr-host/mods.ts b/apps/host/herdr-host/mods.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..6404aa351075a45c3beeedac1bf9c0ed6b763efb
+index 0000000000000000000000000000000000000000..0a273bdd6d7f886ec2c91419dd13f2fc5ed1df85
 --- /dev/null
 +++ b/apps/host/herdr-host/mods.ts
-@@ -0,0 +1,106 @@
-+import { coreConnection, hcMachine, runtime } from "../herdr-core/runtime.ts";
+@@ -0,0 +1,138 @@
++import { hcMachine, runtime } from "../herdr-core/runtime.ts";
 +import { execFile } from "node:child_process";
-+import { readFile, stat } from "node:fs/promises";
++import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 +import { isAbsolute, join } from "node:path";
 +import { promisify } from "node:util";
 +import type { HerdrMods, LimitRow, SpaceFolder } from "../../../packages/protocol/herdr-mods.ts";
@@ -86,22 +121,54 @@ index 0000000000000000000000000000000000000000..6404aa351075a45c3beeedac1bf9c0ed
 +  return { limits, left: data?.show === "left" };
 +}
 +
-+const favorite = "kit.favorite";
++const prefix = () => process.env["OVIS_HERDR_MACHINE"] ? process.env["OVIS_HERDR_MACHINE"] + "/" : "";
 +
 +async function enabled(home: string) {
 +  return isAbsolute(home) && runtime() === "herdr-core" && !hcMachine()
-+    && (await stat(join(home, "mods/agent-favorites/main.js"))).isFile();
++    && (await stat(join(home, "mods/space-groups/main.js"))).isFile()
++    && (await stat(join(home, "mods/space-groups/star.svg"))).isFile();
++}
++
++async function stored(path: string): Promise<string[]> {
++  let data: unknown;
++  try { data = await config(path); }
++  catch (error) {
++    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
++    throw error;
++  }
++  if (!Array.isArray(data) || !data.every((id) => typeof id === "string")) throw new Error("Invalid favorites");
++  return data;
 +}
 +
 +async function readFavorites(home: string) {
 +  if (!await enabled(home)) return undefined;
-+  const { terminals } = await coreConnection().call("terminal.list", { labels: { [favorite]: "1" } });
-+  return terminals.filter((t) => t.state === "live" && t.labels[favorite] === "1").map((t) => t.address);
++  const machine = prefix();
++  const ids = await stored(join(home, "space-favorites.json"));
++  return ids.filter((id) => id.startsWith(machine)).map((id) => id.slice(machine.length)).filter((id) => id && !id.includes("/"));
 +}
 +
++// Serialize local driver writes. A separate file keeps the desktop's folder data untouched.
++let saving = Promise.resolve();
 +export async function setFavorite(id: string, on: boolean) {
-+  if (!/^t[a-z0-9]+$/.test(id) || !await enabled(process.env["OVIS_HERDR_APP_HOME"] ?? "")) return false;
-+  await coreConnection().call("terminal.label", { terminal: id, labels: { [favorite]: on ? "1" : "" } });
++  const home = process.env["OVIS_HERDR_APP_HOME"] ?? "";
++  if (!/^[a-zA-Z0-9_-]+$/.test(id) || !await enabled(home)) return false;
++  const path = join(home, "space-favorites.json");
++  const key = prefix() + id;
++  const write = saving.then(async () => {
++    const before = await stored(path);
++    const ids = new Set(before);
++    if (on === ids.has(key)) return;
++    if (on) ids.add(key);
++    else ids.delete(key);
++    const tmp = path + "." + crypto.randomUUID();
++    await writeFile(tmp, JSON.stringify([...ids]), { flag: "wx", mode: 0o600 });
++    try {
++      if (JSON.stringify(before) !== JSON.stringify(await stored(path))) throw new Error("Favorites changed");
++      await rename(tmp, path);
++    } finally { await unlink(tmp).catch(() => {}); }
++  });
++  saving = write.catch(() => {});
++  await write;
 +  return true;
 +}
 +
@@ -126,28 +193,29 @@ index 0000000000000000000000000000000000000000..6404aa351075a45c3beeedac1bf9c0ed
 +  return { groups, favorites, ...await cached.result };
 +}
 diff --git a/apps/host/routes/local-routes.ts b/apps/host/routes/local-routes.ts
-index 869ad1d23a1c421b4055326251f577773387faa6..8ea6816ed4b939e1720e32d18b5af5e937eb9326 100644
+index 869ad1d23a1c421b4055326251f577773387faa6..9c0e17206ad2e5f245455e50b30673d058b037fa 100644
 --- a/apps/host/routes/local-routes.ts
 +++ b/apps/host/routes/local-routes.ts
-@@ -1,2 +1,5 @@
+@@ -1,3 +1,5 @@
 +import { sameOrigin } from "../services/access/machine-security.ts";
-+import { sidebarAgents } from "../../../packages/protocol/agent-roster.ts";
 +import { herdrMods, setFavorite } from "../herdr-host/mods.ts";
  import { badRequest, jsonResponse, setRequestRoute } from "../platform/http.ts";
  import { confirmedTargets, targetRefusals } from "../core/index.ts";
-@@ -21,5 +24,21 @@ export function localRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAns
+ import { errorResponse, wordedHeaders } from "../herdr/worded-errors.ts";
+@@ -20,7 +22,23 @@ export function localRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAns
+   const { options, identityOf, browserSnapshot } = ctx.services;
    const { clientSnapshot, passiveSnapshot } = ctx.services.core;
    if (pathname === "/api/herdr-ui") {
 +    const localDriver = !route.readOnly && !bridgeAuthorized && options.profile !== "machine";
-+    if (request.method === "POST" && route.url.searchParams.has("favorite")) return (async () => {
-+      const id = route.url.searchParams.get("favorite");
++    if (request.method === "POST" && route.url.searchParams.has("favoriteSpace")) return (async () => {
++      const id = route.url.searchParams.get("favoriteSpace");
 +      const on = route.url.searchParams.get("on");
 +      const refused = () => jsonResponse({ error: "Favorite unavailable" }, 403);
 +      if (!localDriver || !sameOrigin(request) || request.headers.get("x-herdr-machine") !== "1" || !id || (on !== "0" && on !== "1")) return refused();
 +      try {
-+        if (!sidebarAgents(await passiveSnapshot()).some(({ pane }) => pane.pane_id === id)) return refused();
++        if (!(await passiveSnapshot()).workspaces.some((w) => w.workspace_id === id)) return refused();
 +        if (await setFavorite(id, on === "1")) return jsonResponse({ ok: true }, 200, { "cache-control": "no-store" });
-+      } catch { /* A removed terminal or missing mod is unavailable. */ }
++      } catch { /* A removed space or missing mod is unavailable. */ }
 +      return refused();
 +    })();
      if (request.method !== "GET") return badRequest("method_not_allowed", "use GET");
@@ -157,105 +225,137 @@ index 869ad1d23a1c421b4055326251f577773387faa6..8ea6816ed4b939e1720e32d18b5af5e9
 +    }
      return jsonResponse(readHerdrUi(options.herdrConfigPath), 200, { "cache-control": "no-store" });
    }
+
 diff --git a/apps/web/src/App.tsx b/apps/web/src/App.tsx
 index e041aef107b8c3d238cb4a5e1734c72b0a13c80f..f7b1e4bc863fc40d3c8f1534bd0210c0b75fba72 100644
 --- a/apps/web/src/App.tsx
 +++ b/apps/web/src/App.tsx
-@@ -1,2 +1,3 @@
+@@ -1,3 +1,4 @@
 +import { Mods, useHostMods } from "./components/HerdrMods.tsx";
  import { RosterContext, useRosterMachines, useRosterOptionalPane } from "./lib/rosterStore.ts";
  import { cn } from "./components/ui/cn.ts";
-@@ -208,4 +209,5 @@ export function App() {
+ import { PagePcs } from "./components/PagePcs.tsx";
+@@ -207,6 +208,7 @@ export function App() {
+   const hiddenMachines = useHiddenMachines();
    const { alerts, alertsRef, alertsOn, alertsOnRef } = useAlertPrefs({ settings, resolvedLanguage });
    const { locked, setLocked, lockReason, pairCode, consumePairCode, pairingUnconfirmed, onPaired, auth, canSignOut, security, readBridgeHealth } = useAccessState({ ui: settings.uiFontFamily, chat: settings.chatFontFamily });
 +  const mods = useHostMods(!locked && auth?.authenticated === true && auth.role === "drive" && auth.via !== "portal");
    const { machineSessions, machines, store, setMachines, machineRosterLoaded, setMachineRosterLoaded } = useRosterState();
    const [initialLink] = useState(() => {
-@@ -775,5 +777,5 @@ export function App() {
+     if (!linksSomewhere(pageSearch())) return null;
+@@ -774,7 +776,7 @@ export function App() {
+   return (
      <RosterContext.Provider value={store}>
      <PagePcs browserDrive={auth?.role === "drive" && auth.via !== "portal" && auth.via !== "open"} machines={machines} shown={pcListShown} watching={auth?.role === "watch"} carrierLost={carrierLost !== null} terminal={machineSessions.peek("local")?.socket}>
 -    <RosterActivity listed={machines} shown={sidebarMachines} selectedMachineId={selectedMachineId} selectedPaneId={selectedPaneId}
 +    <Mods.Provider value={mods}><RosterActivity listed={machines} shown={sidebarMachines} selectedMachineId={selectedMachineId} selectedPaneId={selectedPaneId}
        presentedPaneId={presentedPaneId} panePresence={panePresence}
        onOpen={onRosterOpen}>
-@@ -938,5 +940,5 @@ export function App() {
+     <MachineSessionsProvider sessions={machineSessions} machineIds={machineIds}><MachineContext.Provider value={selectedMachineId}><AppLayoutContext.Provider value={appLayout}><div className={cn("app [--file-panel-shown-w:min(max(320px,min(var(--file-panel-user-w,min(42vw,560px)),60vw)),calc(100vw-var(--sidebar-shown-w)-320px))] flex flex-col h-[var(--app-height,100dvh)]", sidebarCollapsed ? "sidebar-collapsed [--sidebar-shown-w:0px]" : "[--sidebar-shown-w:min(var(--sidebar-user-w,var(--sidebar-w)),50vw)]", glassHeader && "has-glass-header [@media(max-width:768px)]:[--header-over:calc(var(--header-h)+env(safe-area-inset-top,0px))] [:root[data-fold-cover][data-fold-rail]_&]:[--header-over:0px]")} style={sidebarWidth === null && filePanelWidth === null ? undefined : {
+@@ -937,7 +939,7 @@ export function App() {
+         onOpenGitUrl={openNewGitUrl}
          onOpenNewWorkspace={() => openNewOn(selectedMachineId)} />
      </div></AppLayoutContext.Provider></MachineContext.Provider></MachineSessionsProvider>
 -    </RosterActivity>
 +    </RosterActivity></Mods.Provider>
      </PagePcs>
      </RosterContext.Provider>
+   );
 diff --git a/apps/web/src/AppHeader.tsx b/apps/web/src/AppHeader.tsx
-index 0588674ddab01c8ce5bbbce2dbba220de50f9e57..f8d3cfb7bc124c694aa3d92f4d29ac817d2d5125 100644
+index 0588674ddab01c8ce5bbbce2dbba220de50f9e57..fd964e0c18bd5d267c75c29eea977fd803f5638d 100644
 --- a/apps/web/src/AppHeader.tsx
 +++ b/apps/web/src/AppHeader.tsx
-@@ -1,2 +1,4 @@
+@@ -1,3 +1,5 @@
 +import { useContext } from "react";
-+import { FavoritesButton, LimitsButton, Mods } from "./components/HerdrMods.tsx";
++import { Mods } from "./components/HerdrMods.tsx";
  import type { ReactNode, RefObject } from "react";
  import { ChevronDown, Ellipsis, Eye, FileDiff, FolderOpen, GitPullRequest, Menu, MessageCircle, PanelLeft, Plus, Search, SquareTerminal, Target, X } from "lucide-react";
-@@ -267,4 +269,5 @@ export function AppHeader({
+ import { cn } from "./components/ui/cn.ts";
+@@ -266,6 +268,7 @@ export function AppHeader({
+   onOpenPullRequests
  }: AppHeaderProps) {
    const t = useT();
 +  const grouped = useContext(Mods).groups.length > 0 && selectedMachineId === "local";
    const moreButton = <SessionSummaryContext.Consumer>{({ waiting }) => {
      const waitingDot = showWaiting && waiting > 0;
-@@ -308,4 +311,5 @@ export function AppHeader({
-             {drawerHead ? <OvisMark width="22" height="22" /> : drawerOpen ? <X /> : <Menu />}
-           </button>
-+          {!wideScreen && selectedMachineId === "local" && !viewOnly(selectedMachineId) && <><LimitsButton className={HEADER_ICON_BASE_CLS} /><FavoritesButton className={HEADER_ICON_BASE_CLS} snapshot={snapshot} onSelect={selectPane} /></>}
-           {wideScreen && !sidebarCollapsed && settings.sidebarRows !== "two" && <button type="button" className={`icon-button new-workspace-button ${HEADER_ICON_BASE_CLS}`} disabled={viewOnly(selectedMachineId) || selectedMachine?.state !== "connected"} aria-label={t("New workspace")} title={viewOnly(selectedMachineId) ? `${t("New workspace")} · ${t("View only")}` : t("New workspace")} onClick={() => { actions.counted?.("new_workspace", "button"); actions.openNewSession(); }}>
-             <Plus aria-hidden="true" />
-@@ -367,5 +371,5 @@ export function AppHeader({
+     const moreLabel = waitingDot ? `${moreBase} · ${t("{count} waiting for you", { count: waiting })}` : moreBase;
+@@ -366,7 +369,7 @@ export function AppHeader({
+           <div className={`${CONTEXT_BASE_CLS}${headerConnection === null ? "" : " has-connection"} ${hasTabs ? "has-tabs [--tabs-pad:max(0px,calc((var(--touch-target)-var(--context-line))/2))] relative [:root[data-fold-rail=top]_&]:absolute [:root[data-fold-cover][data-fold-rail]_&]:absolute max-h-[calc(var(--context-line)+2*var(--tabs-pad))] my-[calc(-1*var(--tabs-pad))] py-[var(--tabs-pad)]" : "max-h-[var(--context-line)]"} ${stacked ? CONTEXT_STACKED_CLS : "flex-wrap"}`} title={crumb.tooltip}>
              <div className={`${CONTEXT_TITLE_CLS}${stacked ? ` ${CONTEXT_TITLE_STACKED_CLS}` : ""}`}>
                {selectedAgent && <AgentMark agent={selectedAgent} size={18} />}
 -              <span className="context-title-text min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" role="group" aria-label={[selectedAgent ? agentName(selectedAgent) : null, crumb.fullContext].filter((part) => part !== null).join(" · ")}>{title}</span>
 +              <span className="context-title-text min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" role="group" aria-label={[selectedAgent ? agentName(selectedAgent) : null, crumb.fullContext].filter((part) => part !== null).join(" · ")}>{grouped ? selectedWorkspace?.label ?? title : title}</span>
                {position && <span className="context-position flex-none text-meta font-medium tabular-nums text-text-dim [@media(max-width:419px)]:hidden" title={position.words}>
                  <span aria-hidden="true">{position.index}/{position.count}</span>
+                 <span className="visually-hidden">{position.words}</span>
 diff --git a/apps/web/src/components/AgentSidebar.tsx b/apps/web/src/components/AgentSidebar.tsx
-index b0094470621dc0bd6ad241d09a3be108a3ff108e..c5bed5bfeca36c31ce3b09f923235ea1434dc4d6 100644
+index b0094470621dc0bd6ad241d09a3be108a3ff108e..acff69d4adab1b4e53057bee375a67e71a4bad12 100644
 --- a/apps/web/src/components/AgentSidebar.tsx
 +++ b/apps/web/src/components/AgentSidebar.tsx
-@@ -1,2 +1,3 @@
-+import { folderPath, Mods } from "./HerdrMods.tsx";
+@@ -1,3 +1,4 @@
++import { SpaceStar, Mods } from "./HerdrMods.tsx";
  import { hasOngoingWork, isAgentBusy } from "../../../../packages/protocol/agent-status.ts";
  import { machineOnline, machineSessionEnded } from "../lib/relay/pcSession.ts";
-@@ -413,4 +414,7 @@ const AgentItem = memo(function AgentItem({ base, agent, agentLabel, count, rowT
+ import { memo, type RefObject, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+@@ -71,6 +72,7 @@ const GROUP_INK_CLASS: Record<AgentGroup, string> = {
+ };
+
+ interface AgentRowBodyProps {
++  favorite?: boolean;
+   mark: string | null;
+   markKind: string | null;
+   title: string;
+@@ -125,7 +127,7 @@ export function blockedLabel(pane: Pick<HerdrPane, "agent_kind" | "agent_message
+   return pane.agent_message?.trim() || null;
+ }
+
+-function AgentRowBody({ mark, markKind, title, name, context, tokens, backgroundTasks, plan, paneContext, status, note = null, muted, locked = false, blockedNote: blocked = null, blockedLabel: blockedShort = null, progress, helper = false, since = null, oneLine, twoLineGrid, online, selected, picked, filterContext, stateSaid, stateOwn }: AgentRowBodyProps) {
++function AgentRowBody({ favorite, mark, markKind, title, name, context, tokens, backgroundTasks, plan, paneContext, status, note = null, muted, locked = false, blockedNote: blocked = null, blockedLabel: blockedShort = null, progress, helper = false, since = null, oneLine, twoLineGrid, online, selected, picked, filterContext, stateSaid, stateOwn }: AgentRowBodyProps) {
+   const t = useT();
+   const showProgress = progress !== undefined && isAgentBusy(status);
+   const mutedContext = online && filterContext;
+@@ -137,7 +139,7 @@ function AgentRowBody({ mark, markKind, title, name, context, tokens, background
+       {markKind && <span className="visually-hidden">{markKind}: </span>}
+       <span className={cn("agent-main", oneLine ? "flex flex-wrap items-baseline gap-[var(--space-2)] min-w-0 h-[calc(var(--fs-md)*var(--lh-tight))] overflow-hidden" : "contents")}>
+         <span className={cn("agent-title-line flex flex-wrap items-center gap-[var(--space-1)] min-w-0 h-[calc(var(--fs-md)*var(--lh-tight))] overflow-hidden", oneLine && "flex-[0_1_auto] max-w-full")}>
+-          <span className={cn("agent-title max-w-full overflow-hidden leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap text-md", selected ? "font-[var(--fw-selected)]" : "font-[var(--fw-regular)]", mutedContext ? "text-text-dim" : selected || picked ? "text-text-strong" : "text-text-dim")}>{title}</span>
++          <span className={cn("agent-title max-w-full overflow-hidden leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap text-md", selected ? "font-[var(--fw-selected)]" : "font-[var(--fw-regular)]", mutedContext ? "text-text-dim" : selected || picked ? "text-text-strong" : "text-text-dim")}>{favorite && <SpaceStar />}{title}</span>
+           {status === "blocked" && blockedShort && <span className="agent-blocked flex-none overflow-hidden text-status-blocked text-xs leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap" aria-hidden={blocked !== null && blocked !== blockedShort ? "true" : undefined}>{blockedShort}</span>}
+           {status === "blocked" && blocked !== null && blocked !== blockedShort && <span className="visually-hidden">{blocked}</span>}
+           {/* how far the agent says it is, while it works or waits: its percent after the title, and in words for a
+@@ -412,12 +414,16 @@ const AgentItem = memo(function AgentItem({ base, agent, agentLabel, count, rowT
+   const entry = { ...base.entry, pane, agent, agentLabel };
    const row = { machine, entry };
    const { online, title, ownTitle, name, mark, context, place, markKind, tokens } = describeAgent(row, oneLine, count, rowTokens, t, autoLabels);
 +  const mods = useContext(Mods);
-+  const path = machine.id === "local" ? folderPath(mods.groups, entry.workspace.workspace_id) : "";
-+  const favorite = machine.id === "local" && mods.favorites?.includes(pane.pane_id);
++  const space = machine.id === "local" && mods.favorites && title !== entry.workspace.label ? entry.workspace.label : "";
++  const details = space ? context.split(" · ").filter((part) => part !== space) : [];
++  const favorite = machine.id === "local" && mods.favorites?.includes(entry.workspace.workspace_id);
    const spoken = [title, markKind, ...(depth > 0 ? [] : [name, ...context.split(" · ")])];
    const missingContext = [entry.canonicalAgent, entry.workspace.label, machine.name].filter((part) => part && !spoken.includes(part)).join(" · ");
-@@ -418,5 +422,5 @@ const AgentItem = memo(function AgentItem({ base, agent, agentLabel, count, rowT
+   const blocked = online && status === "blocked" ? blockedNote(pane, t) : null;
    const blockedShort = online && status === "blocked" ? blockedLabel(pane, t) : null;
    const progress = online && pane.agent_progress !== undefined && isAgentBusy(status) ? t("Progress {percent}%", { percent: pane.agent_progress }) : null;
 -  const tooltip = [...new Set([pane.pane_id, title, ownTitle, agent?.title?.trim(), place, count === 1 ? machine.name : null, startedBy, blocked, progress, ...tokens, markKind, name, agent?.display_agent, pane.cwd, offlineWord].filter(Boolean))].join("\n");
-+  const tooltip = [...new Set([pane.pane_id, path, title, ownTitle, agent?.title?.trim(), place, count === 1 ? machine.name : null, startedBy, blocked, progress, ...tokens, markKind, name, agent?.display_agent, pane.cwd, offlineWord].filter(Boolean))].join("\n");
++  const tooltip = [...new Set([pane.pane_id, space, title, ownTitle, agent?.title?.trim(), place, count === 1 ? machine.name : null, startedBy, blocked, progress, ...tokens, markKind, name, agent?.display_agent, pane.cwd, offlineWord].filter(Boolean))].join("\n");
    const pinKey = sidebarPinKey(machine.id, pane.pane_id);
    const toggleMenu = (anchor: HTMLElement, point?: { x: number; y: number }, previousFocus?: HTMLElement | null): void =>
-@@ -426,5 +430,5 @@ const AgentItem = memo(function AgentItem({ base, agent, agentLabel, count, rowT
-   const stateOwn = group !== undefined && !stateSaid;
-   const hasTime = since !== null && !(oneLine && filterContext && selected);
--  return <li
-+  return <li data-favorite={favorite || undefined}
-     className={cn(
-       "agent-item group/agent relative items-center rounded-md transition-[background-color] duration-[var(--dur-fast)] ease-out motion-reduce:transition-none",
-@@ -492,5 +496,5 @@ const AgentItem = memo(function AgentItem({ base, agent, agentLabel, count, rowT
+     setMenu(menuOpen ? null : { key: pinKey, anchor, point, previousFocus });
+@@ -491,7 +497,7 @@ const AgentItem = memo(function AgentItem({ base, agent, agentLabel, count, rowT
+       }}>
        {missingContext && <span className="visually-hidden">{missingContext} · </span>}
        {picked && <span className="visually-hidden">{t("In selection")} · </span>}
 -      <AgentRowBody mark={mark} markKind={markKind} title={title} name={name} context={context} tokens={tokens} backgroundTasks={online ? pane.background_tasks : 0} plan={online ? pane.plan : undefined} paneContext={online && sidebarContext ? pane.context : undefined} status={status} note={filterContext && selected ? t("Selected") : null} muted={muted} locked={locked} blockedNote={blocked} blockedLabel={blockedShort} progress={online ? pane.agent_progress : undefined} helper={depth > 0} since={since} oneLine={oneLine} twoLineGrid={twoLineGrid} online={online} selected={selected} picked={picked} filterContext={filterContext} stateSaid={stateSaid} stateOwn={stateOwn} />
-+      <AgentRowBody mark={mark} markKind={markKind} title={title} name={name} context={oneLine ? context : [path, context].filter(Boolean).join(" · ")} tokens={oneLine && path ? [path, ...tokens] : tokens} backgroundTasks={online ? pane.background_tasks : 0} plan={online ? pane.plan : undefined} paneContext={online && sidebarContext ? pane.context : undefined} status={status} note={filterContext && selected ? t("Selected") : null} muted={muted} locked={locked} blockedNote={blocked} blockedLabel={blockedShort} progress={online ? pane.agent_progress : undefined} helper={depth > 0} since={since} oneLine={oneLine} twoLineGrid={twoLineGrid} online={online} selected={selected} picked={picked} filterContext={filterContext} stateSaid={stateSaid} stateOwn={stateOwn} />
++      <AgentRowBody favorite={Boolean(favorite)} mark={mark} markKind={markKind} title={title} name={name} context={space ? (oneLine ? details : [space, ...details]).filter(Boolean).join(" · ") : context} tokens={oneLine && space ? [space, ...tokens] : tokens} backgroundTasks={online ? pane.background_tasks : 0} plan={online ? pane.plan : undefined} paneContext={online && sidebarContext ? pane.context : undefined} status={status} note={filterContext && selected ? t("Selected") : null} muted={muted} locked={locked} blockedNote={blocked} blockedLabel={blockedShort} progress={online ? pane.agent_progress : undefined} helper={depth > 0} since={since} oneLine={oneLine} twoLineGrid={twoLineGrid} online={online} selected={selected} picked={picked} filterContext={filterContext} stateSaid={stateSaid} stateOwn={stateOwn} />
      </button>
      <div className={cn(
+       "agent-actions flex items-center flex-none",
 diff --git a/apps/web/src/components/HerdrMods.css b/apps/web/src/components/HerdrMods.css
 new file mode 100644
-index 0000000000000000000000000000000000000000..38aafc7be9161a8f27ef8cf315b790c72f8d2fcf
+index 0000000000000000000000000000000000000000..581d2cf09811ad7dbab77ecae7b2e6d0529b550b
 --- /dev/null
 +++ b/apps/web/src/components/HerdrMods.css
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,52 @@
 +.host-folder, .host-limits { color: var(--text); font-size: 13px; }
 +.host-folder { display: flex; width: 100%; gap: 7px; align-items: center; min-height: 38px; background: transparent; border: none; border-radius: 7px; padding-inline: 4px 10px; cursor: pointer; font-variant-numeric: tabular-nums; }
 +.host-children { list-style: none; margin: 0; padding: 0; }
@@ -268,9 +368,7 @@ index 0000000000000000000000000000000000000000..38aafc7be9161a8f27ef8cf315b790c7
 +.host-folder [data-status=working] { background: #6c9de3; }
 +.host-folder [data-status=blocked] { background: #eeab50; }
 +.host-folder [data-status=done] { background: #56b99e; }
-+.host-limits { flex: none; max-height: 32dvh; overflow: auto; overscroll-behavior: contain; padding: 0 4px 5px; border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
-+.host-limits summary { cursor: pointer; }
-+.host-limits summary, .host-limits h2 { margin: 0; font-size: 13px; padding: 8px 0; font-weight: 600; }
++.host-limits h2 { margin: 0; font-size: 13px; padding: 8px 0; font-weight: 600; }
 +.host-meter { display: flex; align-items: center; gap: 7px; font-size: 12px; font-variant-numeric: tabular-nums; }
 +.host-meter[data-stale] { opacity: .58; }
 +.host-meter strong { width: 35px; text-align: center; overflow-wrap: anywhere; }
@@ -286,33 +384,30 @@ index 0000000000000000000000000000000000000000..38aafc7be9161a8f27ef8cf315b790c7
 +.host-meter-mark[data-branch]::before { top: 0; bottom: 0; width: 1px; }
 +.host-meter-mark[data-branch=end]::before { bottom: 50%; }
 +.host-meter-mark[data-branch]::after { top: 50%; width: 8px; height: 1px; }
-+#host-limits-panel, .host-favorites-panel {
++#host-limits-panel {
 +  position: fixed;
-+  inset: calc(var(--header-h, 48px) + env(safe-area-inset-top, 0px) + 5px) auto auto 10px;
++  inset: auto auto calc(58px + env(safe-area-inset-bottom, 0px)) 10px;
 +  margin: 0;
 +  width: min(370px, 100vw - 20px);
-+  max-height: 75dvh;
++  max-height: calc(100dvh - 80px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px));
++  overflow: auto;
++  overscroll-behavior: contain;
 +  padding: 4px 12px 10px;
 +  border: 1px solid var(--border-hairline);
 +  border-radius: 14px;
 +  background: var(--bg-panel);
 +  box-shadow: 0 8px 30px #0004;
 +}
-+#host-limits-panel .host-limits { max-height: none; border: none; }
-+.host-favorites-panel { color: var(--text); overflow: auto; overscroll-behavior: contain; }
-+.sidebar-footer-row .host-favorites-panel { inset: auto auto calc(50px + env(safe-area-inset-bottom, 0px)) 10px; }
-+.host-favorites-panel h2 { font-size: 14px; margin: 10px 4px; }
-+.host-favorites-panel p { margin: 8px 4px; font-size: 13px; color: var(--text-dim); }
-+.host-favorites-panel > div { display: flex; align-items: center; border-top: 1px solid var(--border-hairline); }
-+.host-favorites-panel button { display: flex; align-items: center; gap: 10px; justify-content: center; min-height: 44px; min-width: 44px; border: none; border-radius: 8px; cursor: pointer; background: transparent; color: inherit; }
-+.host-favorites-panel button:first-child { padding: 9px 5px; flex: 1; min-width: 0; justify-content: start; text-align: start; }
-+.host-favorites-panel button:hover { background: var(--side-hover); }
-+.host-favorites-panel span { min-width: 0; overflow-wrap: anywhere; }
-+.host-favorites-panel strong { font-size: 13px; }
-+.host-favorites-panel small { display: block; font-size: 12px; color: var(--text-dim); }
-+.host-star svg[fill=currentColor], [data-favorite] .sidebar-mark::after { color: #d79418; }
-+[data-favorite] .sidebar-mark { position: relative; overflow: visible; }
-+[data-favorite] .sidebar-mark::after { content: "★"; position: absolute; inset: -4px -3px auto auto; font-size: 12px; line-height: 1; text-shadow: 0 0 2px var(--bg-panel); }
++.sidebar-footer-row > .sidebar-footer-action:is(.host-star, .host-limits-toggle, .sidebar-footer-settings) {
++  flex: 0 0 var(--side-row);
++  width: var(--side-row);
++  height: var(--side-row);
++  justify-content: center;
++  padding: 0;
++}
++.sidebar-footer-row .sidebar-footer-action svg { margin: 0; }
++.host-space-star, .sidebar-footer-row .host-star[aria-pressed=true] svg { color: #d79418; }
++.host-space-star { display: inline-block; vertical-align: -.06em; margin-inline-end: 4px; }
 diff --git a/apps/web/src/components/HerdrMods.property.test.ts b/apps/web/src/components/HerdrMods.property.test.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..038980a700c8eaf15509930ffe0e73d526f43239
@@ -336,12 +431,14 @@ index 0000000000000000000000000000000000000000..038980a700c8eaf15509930ffe0e73d5
 +});
 diff --git a/apps/web/src/components/HerdrMods.test.ts b/apps/web/src/components/HerdrMods.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..37f95ea8317418572b4554da892398fb0f4fd6ef
+index 0000000000000000000000000000000000000000..5592bd49cc4e9095f12cc6ec74b56c7d8aee02e4
 --- /dev/null
 +++ b/apps/web/src/components/HerdrMods.test.ts
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,35 @@
 +import { expect, test } from "bun:test";
-+import { folderPath, groupSpaces, visibleWorkspaceRows } from "./HerdrMods.tsx";
++import { groupSpaces, visibleWorkspaceRows } from "./HerdrMods.tsx";
++
++import { filterWorkspaceGroups } from "../lib/sidebarFilter.ts";
 +
 +const rows = ["a", "b", "c"].map((workspace_id) => ({
 +  workspace: { workspace_id, agent_status: workspace_id === "b" ? "blocked" : "idle" }, children: [],
@@ -366,20 +463,20 @@ index 0000000000000000000000000000000000000000..37f95ea8317418572b4554da892398fb
 +  expect(groupSpaces(groups.map((g) => ({ ...g, parent: "child" })), rows, new Map(), false)).toEqual(rows);
 +});
 +
-+test("folder trails include every ancestor once and tolerate missing and cyclic parents", () => {
-+  expect(folderPath(groups, "b")).toBe("Projects › Nested");
-+  expect(folderPath(groups, "c")).toBe("");
-+  expect(folderPath([{ ...groups[0]!, parent: "child" }, groups[1]!], "b")).toBe("Projects › Nested");
++test("a favorite keeps its folder trail, excludes siblings and leaves normal folds intact", () => {
++  const kept = filterWorkspaceGroups(rows, new Set(["b"]));
++  const tree = groupSpaces(groups, kept, new Map(), true);
++  expect(tree).toEqual([expect.objectContaining({ count: 1, entries: [expect.objectContaining({ entries: [rows[1]!] })] })]);
++  expect(visibleWorkspaceRows(tree)).toEqual([rows[1]!]);
++  expect(visibleWorkspaceRows(groupSpaces(groups, rows, new Map(), false))).toEqual([rows[2]!]);
 +});
 diff --git a/apps/web/src/components/HerdrMods.tsx b/apps/web/src/components/HerdrMods.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..fd117338f7089ea37a47abd8b05d364f1556181c
+index 0000000000000000000000000000000000000000..96096599f6c056ed8bc78d961c3701994a8be80d
 --- /dev/null
 +++ b/apps/web/src/components/HerdrMods.tsx
-@@ -0,0 +1,197 @@
-+import { sidebarAgents } from "../../../../packages/protocol/agent-roster.ts";
-+import type { SessionSnapshot } from "../../../../packages/protocol/protocol.ts";
-+import { createContext, useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+@@ -0,0 +1,165 @@
++import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 +import { ChevronDown, ChevronRight, Folder, FolderOpen, Gauge, Star } from "lucide-react";
 +import type { HerdrMods, SpaceFolder } from "../../../../packages/protocol/herdr-mods.ts";
 +import { apiFetch } from "../lib/host.ts";
@@ -387,13 +484,14 @@ index 0000000000000000000000000000000000000000..fd117338f7089ea37a47abd8b05d364f
 +import "./HerdrMods.css";
 +
 +const empty: HerdrMods = { groups: [], limits: [], left: false };
-+export const Mods = createContext<HerdrMods & { toggleFavorite?: (id: string, on: boolean) => void }>(empty);
++export const Mods = createContext<HerdrMods & { favoritesOnly?: boolean; toggleFilter?: () => void; toggleFavorite?: (id: string, on: boolean) => void }>(empty);
 +
 +export function useHostMods(enabled: boolean) {
++  const [favoritesOnly, setOnly] = useState(false);
 +  const version = useRef(0);
 +  const [data, setData] = useState(empty);
 +  useLayoutEffect(() => {
-+    if (!enabled) { setData(empty); return; }
++    if (!enabled) { setOnly(false); setData(empty); return; }
 +    const busy = new Set<string>();
 +    const controller = new AbortController();
 +    const refresh = async (part: "groups" | "limits") => {
@@ -423,7 +521,7 @@ index 0000000000000000000000000000000000000000..fd117338f7089ea37a47abd8b05d364f
 +  }, [enabled]);
 +  const toggleFavorite = async (id: string, on: boolean) => {
 +    try {
-+      const response = await apiFetch("/api/herdr-ui?favorite=" + encodeURIComponent(id) + "&on=" + Number(on),
++      const response = await apiFetch("/api/herdr-ui?favoriteSpace=" + encodeURIComponent(id) + "&on=" + Number(on),
 +        { method: "POST", headers: { "x-herdr-machine": "1" } });
 +      if (!response.ok) throw new Error();
 +      version.current++;
@@ -436,66 +534,36 @@ index 0000000000000000000000000000000000000000..fd117338f7089ea37a47abd8b05d364f
 +      });
 +    } catch { window.alert("Could not update favorites. Check the host connection."); }
 +  };
-+  return enabled ? { ...data, toggleFavorite } : empty;
++  return enabled ? { ...data, toggleFavorite, favoritesOnly, toggleFilter: () => setOnly((active) => !active) } : empty;
 +}
 +
-+export function folderPath(groups: SpaceFolder[], id: string) {
-+  const path: string[] = [];
-+  const seen = new Set<string>();
-+  let group = groups.find((g) => g.spaces.includes(id));
-+  while (group && !seen.has(group.id)) {
-+    seen.add(group.id);
-+    path.unshift(group.name);
-+    const parent = group.parent;
-+    group = parent ? groups.find((g) => g.id === parent) : undefined;
-+  }
-+  return path.join(" › ");
++export function SpaceStar() {
++  return <Star className="host-space-star" size={12} fill="currentColor" aria-label="Favorite space" />;
 +}
 +
-+export function FavoritesButton({ snapshot, onSelect, className }: {
-+  snapshot: SessionSnapshot | null; onSelect: (id: string) => void; className: string;
-+}) {
-+  const { favorites, groups, toggleFavorite } = useContext(Mods);
-+  const panel = useId();
++export function FavoritesButton() {
++  const { favorites, favoritesOnly, toggleFilter } = useContext(Mods);
 +  if (!favorites) return null;
-+  const rows = sidebarAgents(snapshot).filter(({ pane }) => favorites.includes(pane.pane_id));
-+  return <>
-+    <button type="button" className={`icon-button host-star ${className}`} popoverTarget={panel}
-+      aria-label="Favorite agents" title="Favorite agents"><Star aria-hidden="true" fill={rows.length ? "currentColor" : "none"} /></button>
-+    <div id={panel} className="host-favorites-panel" popover="auto" role="region" aria-label="Favorite agents">
-+      <h2>Favorite agents · {rows.length}</h2>
-+      {!rows.length && <p>Open the ••• menu on an agent or right-click it and choose Add to favorites.</p>}
-+      {rows.map(({ pane, workspace, agent, canonicalAgent }) => {
-+        const name = agent?.title?.trim() || pane.title || canonicalAgent || pane.pane_id;
-+        const path = [folderPath(groups, workspace.workspace_id), workspace.label].filter(Boolean).join(" › ");
-+        return <div key={pane.pane_id}>
-+          <button type="button" onClick={() => { document.getElementById(panel)?.hidePopover(); onSelect(pane.pane_id); }}>
-+            <AgentMark agent={canonicalAgent ?? "terminal"} size={18} />
-+            <span><strong>{name}</strong><small>{path}</small></span>
-+          </button>
-+          <button className="host-star" type="button" aria-label={"Remove from favorites: " + name}
-+            onClick={() => toggleFavorite?.(pane.pane_id, false)}><Star size={17} fill="currentColor" /></button>
-+        </div>;
-+      })}
-+    </div>
-+  </>;
++  return <button type="button" className="btn btn-ghost sidebar-footer-action host-star"
++    aria-label="Favorite spaces" aria-pressed={favoritesOnly} title={favoritesOnly ? "Show all spaces" : "Show favorite spaces"}
++    onClick={toggleFilter}><Star aria-hidden="true" fill={favoritesOnly ? "currentColor" : "none"} /></button>;
 +}
 +
 +const names: Record<string, string> = { codex: "Codex", claude: "Claude", antigravity: "Agy", opencode: "OpenCode", gemini: "Gemini" };
 +const resetDate = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short" });
 +const resetTime = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 +
-+export function LimitsButton({ className }: { className: string }) {
++export function LimitsButton() {
 +  const { limits } = useContext(Mods);
 +  if (!limits.length) return null;
 +  return <>
-+    <button type="button" className={`icon-button host-limits-toggle ${className}`} popoverTarget="host-limits-panel"
++    <button type="button" className="btn btn-ghost sidebar-footer-action host-limits-toggle" popoverTarget="host-limits-panel"
 +      aria-label="Agent limits" title="Agent limits"><Gauge aria-hidden="true" /></button>
-+    <div id="host-limits-panel" popover="auto" role="region" aria-label="Agent limits"><AgentLimits panel /></div>
++    <div id="host-limits-panel" popover="auto" role="region" aria-label="Agent limits"><AgentLimits /></div>
 +  </>;
 +}
 +
-+export function AgentLimits({ panel = false }: { panel?: boolean }) {
++function AgentLimits() {
 +  const { limits, left } = useContext(Mods);
 +  if (!limits.length) return null;
 +  const title = "Limits · " + (left ? "remaining" : "used");
@@ -520,8 +588,7 @@ index 0000000000000000000000000000000000000000..fd117338f7089ea37a47abd8b05d364f
 +      })}
 +    </div>;
 +  });
-+  return panel ? <div className="host-limits"><h2>{title}</h2>{meters}</div>
-+    : <details className="host-limits" open><summary>{title}</summary>{meters}</details>;
++  return <div className="host-limits"><h2>{title}</h2>{meters}</div>;
 +}
 +
 +type Space = { workspace_id: string; agent_status: string };
@@ -575,95 +642,198 @@ index 0000000000000000000000000000000000000000..fd117338f7089ea37a47abd8b05d364f
 +  });
 +}
 diff --git a/apps/web/src/components/MachineSidebar.tsx b/apps/web/src/components/MachineSidebar.tsx
-index db6140407845e635190b333f44f961a871a35d0e..e34c819673f17f1d53c7a887a875774722a81d5d 100644
+index db6140407845e635190b333f44f961a871a35d0e..a343fbe4cc98ff7afa96eaeb582190db158d5cba 100644
 --- a/apps/web/src/components/MachineSidebar.tsx
 +++ b/apps/web/src/components/MachineSidebar.tsx
-@@ -1,2 +1,3 @@
-+import { AgentLimits, FavoritesButton } from "./HerdrMods.tsx";
+@@ -1,3 +1,4 @@
++import { LimitsButton, FavoritesButton } from "./HerdrMods.tsx";
  import { tally } from "../lib/usageCounters.ts";
  import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
-@@ -464,8 +465,10 @@ export function MachineSidebar(props: Props) {
-     {!hideAgentsList && !settings.agentGroups && !workspacesOnly && !agentsOnly && agentList}
-     <footer className="sidebar-footer">
-+      {props.selectedMachineId === "local" && !props.watching && <AgentLimits />}
-       {props.footerStart}
+ import { ArrowDownAZ, ChevronDown, ChevronRight, Download, EyeOff, Pencil, Plug, Plus, RefreshCw, Search, Settings, Trash2, Unplug, X } from "lucide-react";
+@@ -467,6 +468,7 @@ export function MachineSidebar(props: Props) {
        {/* no Install app here: a page knows it is installed only in the app's own window, so a row kept
            showing in every tab. */}
        <div className="sidebar-footer-row">
-+        {!props.watching && <FavoritesButton className="btn btn-ghost sidebar-footer-action" snapshot={props.machines.find((m) => m.id === "local")?.snapshot ?? null} onSelect={(id) => props.onSelect("local", id)} />}
++        {props.selectedMachineId === "local" && !props.watching && <>{!agentsOnly && <FavoritesButton />}<LimitsButton /></>}
          <button className="btn btn-ghost sidebar-footer-action sidebar-footer-settings" aria-label={t("Settings")} title={t("Settings (⌘⇧,)")} onClick={() => { tally(() => props.actions.counted?.("settings", "button")); props.actions.openSettings(); }}><Settings aria-hidden="true" /></button>
          <UsageMeters watching={props.watching} onLocalLogin={props.watching ? undefined : props.onUsageLogin} />
+       </div>
 diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
-index 99e94ef115ca750ddee01f5e68f28e5cde268401..112b40c5d2f866a3a862ee867a14b30f41b42fcd 100644
+index 99e94ef115ca750ddee01f5e68f28e5cde268401..04f157fa230d1b16a5c6b263d5691bf1095881c9 100644
 --- a/apps/web/src/components/Sidebar.tsx
 +++ b/apps/web/src/components/Sidebar.tsx
-@@ -1,2 +1,3 @@
-+import { Mods, groupSpaces, renderSpaceTree, visibleWorkspaceRows } from "./HerdrMods.tsx";
+@@ -1,6 +1,7 @@
++import { Mods, SpaceStar, groupSpaces, renderSpaceTree, visibleWorkspaceRows } from "./HerdrMods.tsx";
  import { tally, usageCounters } from "../lib/usageCounters.ts";
  import { Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent } from "react";
-@@ -306,5 +307,9 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+-import { Bot, ChevronDown, ChevronRight, Ellipsis, Folder, FolderOpen, GitBranch, History, Pencil, Pin, PinOff, Plus, Terminal, Trash2, X } from "lucide-react";
++import { Bot, ChevronDown, ChevronRight, Ellipsis, Folder, FolderOpen, GitBranch, History, Pencil, Pin, PinOff, Plus, Star, Terminal, Trash2, X } from "lucide-react";
+
+ import "./Sidebar.css";
+
+@@ -211,12 +212,16 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+     if (selectedPaneId && viewedWorkspaceId) rememberViewedPane("workspace", machineId, viewedWorkspaceId, selectedPaneId);
+   }, [machineId, selectedPaneId, viewedWorkspaceId]);
+
++  const mods = useContext(Mods);
++  const favorites = machineId === "local" && online && !watching ? mods.favorites : undefined;
++  const only = Boolean(favorites && mods.favoritesOnly);
+   const worktreesFolded = (repoKey: string, children: readonly Pick<WorkspaceInfo, "workspace_id">[]): boolean => {
++    if (only) return filterFolds.get(repoKey) ?? false;
+     if (filtered === null) return collapsedWorktrees.has(repoKey);
+     return filterFolds.get(repoKey) ?? (collapsedWorktrees.has(repoKey) && !children.some((child) => filtered.revealedWorkspaces.has(child.workspace_id)));
+   };
+   const toggleWorktrees = (repoKey: string, folded: boolean): void => {
+-    if (filtered === null) setWorktreeCollapsed(repoKey, !folded);
++    if (!only && filtered === null) setWorktreeCollapsed(repoKey, !folded);
+     else setFilterFolds((current) => new Map(current).set(repoKey, !folded));
+   };
+
+@@ -291,7 +296,9 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+   const pins = useSyncExternalStore(subscribeSidebarPins, currentSidebarPins, currentSidebarPins);
+   const pinnedIds = useMemo(() => pinnedWorkspaceIds(pins, machineId), [pins, machineId]);
+   const shownGroups = useMemo(() => splitPinnedGroups(worktreeGroups, pinnedIds, (workspace) => workspace.workspace_id), [worktreeGroups, pinnedIds]);
+-  const visibleGroups = useMemo(() => filtered === null ? shownGroups : { pinned: filterWorkspaceGroups(shownGroups.pinned, filtered.workspaces), rest: filterWorkspaceGroups(shownGroups.rest, filtered.workspaces) }, [shownGroups, filtered]);
++  const visibleGroups = useMemo(() => only && favorites
++    ? { pinned: [], rest: filterWorkspaceGroups(worktreeGroups, new Set(favorites.filter((id) => !filtered || filtered.workspaces.has(id)))) }
++    : filtered === null ? shownGroups : { pinned: filterWorkspaceGroups(shownGroups.pinned, filtered.workspaces), rest: filterWorkspaceGroups(shownGroups.rest, filtered.workspaces) }, [shownGroups, filtered, only, favorites, worktreeGroups]);
+   const inSight = (group: WorkspaceGroup<WorkspaceInfo>): boolean => [group.workspace, ...group.children].some((member) => member.workspace_id === viewedWorkspaceId
+     || (online && rollupStatus((panesByWorkspace.get(member.workspace_id) ?? EMPTY_PANES).map((pane) => sidebarStatus(machineId, store.pane(machineId, pane)))) === "blocked"));
+   const drawnGroup = (group: WorkspaceGroup<WorkspaceInfo>): boolean => (panesByWorkspace.get(group.workspace.workspace_id)?.length ?? 0) > 0;
+@@ -305,7 +312,13 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+   };
    const visibleBackground = () => backgroundApart && backgroundFolded ? parts(visibleGroups.rest).shown.map((group) => group.workspace.workspace_id).join("\n") : "";
    useSyncExternalStore(store.subscribe, visibleBackground, visibleBackground);
 -  const visibleParts = parts(visibleGroups.rest);
-+  const mods = useContext(Mods);
-+  const grouped = machineId === "local" && online && !watching && mods.groups.length > 0;
-+  const [folds, setFolds] = useState(new Map<string, boolean>());
-+  const entries = grouped ? groupSpaces(mods.groups, visibleGroups.rest.filter(drawnGroup), folds, filtering) : [];
++  const grouped = machineId === "local" && online && !watching && (only || mods.groups.length > 0);
++  const normalFolds = useState(new Map<string, boolean>());
++  const favoriteFolds = useState(new Map<string, boolean>());
++  const [folds, setFolds] = only ? favoriteFolds : normalFolds;
++  const groups = only ? mods.groups.map((g) => ({ ...g, folded: false })) : mods.groups;
++  const entries = grouped ? groupSpaces(groups, visibleGroups.rest.filter(drawnGroup), folds, filtering) : [];
 +  const visibleParts = grouped ? { people: visibleWorkspaceRows(entries), background: [], shown: [] } : parts(visibleGroups.rest);
    const movableParts = parts(shownGroups.rest);
    const drawnRows = workspaceRows([...visibleGroups.pinned, ...visibleParts.people, ...visibleParts.shown], (group) => worktreesFolded(group.workspace.worktree?.repo_key ?? "", group.children), viewedWorkspaceId ?? null).join("\n");
-@@ -753,5 +758,5 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
-     const toggleAgentMenu = (anchor: HTMLElement, point?: { x: number; y: number }, previousFocus?: HTMLElement | null): void =>
-       setAgentMenu(agentMenuOpen ? null : { anchor, point, previousFocus, paneId: pane.pane_id, title, place });
--    return <li className={cn("workspace-agent group/wa relative flex items-center rounded-md transition-[background-color] duration-[var(--dur-fast)] ease-out motion-reduce:transition-none", selected ? "is-selected bg-[var(--side-selected)]" : online && "hover:bg-[var(--side-hover)]", context && "is-filter-context")} data-agent-pane={pane.pane_id}
-+    return <li className={cn("workspace-agent group/wa relative flex items-center rounded-md transition-[background-color] duration-[var(--dur-fast)] ease-out motion-reduce:transition-none", selected ? "is-selected bg-[var(--side-selected)]" : online && "hover:bg-[var(--side-hover)]", context && "is-filter-context")} data-agent-pane={pane.pane_id} data-favorite={(machineId === "local" && mods.favorites?.includes(pane.pane_id)) || undefined}
-       onMouseDownCapture={(event) => { if (online && (event.button === 2 || (event.button === 0 && event.ctrlKey))) event.preventDefault(); }}
-       onContextMenu={online ? (event) => onRowContextMenu(event, toggleAgentMenu) : undefined}>
-@@ -808,5 +813,5 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+   useEffect(() => publishWorkspaceRows(machineId, drawnRows === "" ? [] : drawnRows.split("\n")), [machineId, drawnRows]);
+@@ -539,7 +552,11 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+     const ownWorkers = workspaceWorkers(workspace, panesByWorkspace.get(workspace.workspace_id) ?? EMPTY_PANES);
+     const agentsAway = ownWorkers.length > 0 && agentsFolded(workspace.workspace_id, ownWorkers);
+     const pinned = pinnedIds.includes(workspace.workspace_id);
++    const starred = favorites?.includes(workspace.workspace_id);
+     return [
++      ...(favorites && mods.toggleFavorite ? [{ id: "favorite-space", icon: Star,
++        label: starred ? "Remove from favorites" : "Add to favorites",
++        run: () => mods.toggleFavorite?.(workspace.workspace_id, !starred) }] : []),
+       pinned
+         ? { id: "unpin-workspace", label: t("Unpin workspace"), icon: PinOff, run: () => togglePin(state) }
+         : { id: "pin-workspace", label: t("Pin workspace"), icon: Pin, run: () => togglePin(state) },
+@@ -614,7 +631,7 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+
+   const onDrop = (event: DragEvent<HTMLElement>, targetWorkspaceId: string): void => {
+     // a move waits until the filter is cleared, also one dragged in from another window; the Herdr app's order is its own
+-    if (filtered !== null || !arrange) return;
++    if (only || filtered !== null || !arrange) return;
+     event.preventDefault();
+     let payload: { machine_id?: string; workspace_id?: string };
+     try { payload = JSON.parse(event.dataTransfer.getData("application/x-herdr-workspace")); } catch { return; }
+@@ -683,7 +700,7 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+
+   const touchHandlers = useRef<Parameters<typeof watchTouchReorder>[1] | null>(null);
+   touchHandlers.current = {
+-    canLift: (id) => editingWorkspaceId !== id && !fixedIds.has(id) && !stillIds.has(id) && filtered === null && arrange,
++    canLift: (id) => editingWorkspaceId !== id && !fixedIds.has(id) && !stillIds.has(id) && !only && filtered === null && arrange,
+     onLift: (id) => { setMenu(null); setTouchDrag({ source: id, over: id }); },
+     onOver: (id) => setTouchDrag((current) => current && { ...current, over: id }),
+     onDrop: (id, target) => {
+@@ -723,7 +740,7 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+   })();
+
+   const onRowKeyDown = (event: KeyboardEvent<HTMLDivElement>, workspaceId: string): void => {
+-    if (filtered !== null || !arrange || !event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
++    if (only || filtered !== null || !arrange || !event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+     event.preventDefault();
+     moveVisible(workspaceId, event.key === "ArrowUp" ? -1 : 1);
+   };
+@@ -802,12 +819,13 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+     const branchTitle = branch?.branch ?? (branch?.isDetached ? t("Detached HEAD") : null);
+     // the row says the workspace's name, the one its owner gave it or herdr made from the branch
+     const rowTitle = workspace.label;
++    const star = favorites?.includes(workspace.workspace_id) && <SpaceStar />;
+     const secondaryBranch = linked && branchTitle && workspace.label !== branchTitle && workspace.label !== worktreeLabel(branchTitle) ? branchTitle : null;
+     // the compact rows (the default), as herdr-app's Spaces list: one line, the name without herdr's worktree prefix and
+     // hash, and a branch other than the default one dim at its end, unless it only repeats the name
      const compact = !twoLine;
      // only a worktree herdr opened has a name it made: a name the user chose is drawn whole
 -    const shownTitle = compact && linked ? compactWorktreeName(rowTitle) : rowTitle;
 +    const shownTitle = !grouped && compact && linked ? compactWorktreeName(rowTitle) : rowTitle;
      const tailBranch = compact ? compactBranch(branchTitle) : null;
      const branchTail = tailBranch !== null && branchTitle !== null && !sameName(branchTitle, rowTitle) && tailBranch !== worktreeLabel(shownTitle) ? tailBranch : null;
-@@ -833,5 +838,5 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+     const branchNote = branchTitle && branchTitle !== workspace.label ? branchTitle : null;
+@@ -831,8 +849,8 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+       + (agentsAway ? allWorkers.length : 0);
+     const editingWorkspace = editingWorkspaceId === workspace.workspace_id;
      // a row that cannot move still drags its pane into half of the pane area; on herdr-core only the move is off
-     const placed = fixedIds.has(workspace.workspace_id) || stillIds.has(workspace.workspace_id) || filtered !== null;
+-    const placed = fixedIds.has(workspace.workspace_id) || stillIds.has(workspace.workspace_id) || filtered !== null;
 -    const fixed = placed || !arrange;
++    const placed = only || fixedIds.has(workspace.workspace_id) || stillIds.has(workspace.workspace_id) || filtered !== null;
 +    const fixed = grouped || placed || !arrange;
      const filterNote = context && selected ? <span className={FILTER_NOTE_CLASS}>{t("Selected")}</span> : null;
      const menuOpen = menu?.workspace.workspace_id === workspace.workspace_id;
-@@ -915,5 +920,5 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+     const contentsId = `${rosterId}-worktrees-${encodeURIComponent(workspace.workspace_id)}`;
+@@ -914,7 +932,7 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+           className="pane-select workspace-select flex flex-auto items-center self-stretch min-w-0 p-0 bg-transparent border-0 rounded-md text-text text-left cursor-pointer focus-visible:[outline:var(--ring)] focus-visible:outline-offset-[var(--ring-offset)] focus-visible:scroll-my-[calc(var(--ring-offset)+var(--space-1))] [@media(hover:none)_and_(pointer:coarse)]:active:opacity-100"
            role="button"
            tabIndex={0}
 -          draggable={!coarsePointer && !editingWorkspace && !placed}
 +          draggable={!grouped && !coarsePointer && !editingWorkspace && !placed}
            onDragStart={(event) => { if (!editingWorkspace) onDragStart(event, workspace.workspace_id, pane.pane_id); }}
            onDragEnd={() => setDragWorkspaceId(null)}
-@@ -1075,5 +1080,7 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+           aria-keyshortcuts={fixed ? undefined : "Alt+ArrowUp Alt+ArrowDown"}
+@@ -965,13 +983,13 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+             }}
+           /> : place !== null ? <span className="workspace-copy is-two-line flex flex-col items-stretch justify-center flex-auto gap-[var(--space-1)] min-w-0">
+             <span className="workspace-line flex items-baseline gap-[var(--space-2)] min-w-0">
+-              <span className={cn("workspace-name flex-[0_1_auto] min-w-0 overflow-hidden text-md leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap", selected ? "text-text-strong font-[var(--fw-selected)]" : "text-text-dim font-[var(--fw-regular)]", context && FILTER_DIM_TEXT)}>{rowTitle}</span>
++              <span className={cn("workspace-name flex-[0_1_auto] min-w-0 overflow-hidden text-md leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap", selected ? "text-text-strong font-[var(--fw-selected)]" : "text-text-dim font-[var(--fw-regular)]", context && FILTER_DIM_TEXT)}>{star}{rowTitle}</span>
+               {foldedCount > 0 && <span className="workspace-fold-count flex-none text-text-dim text-xs tabular-nums leading-[var(--lh-tight)]" aria-hidden="true">+{foldedCount}</span>}
+               {filterNote}
+             </span>
+             {place && <span className="workspace-place min-w-0 overflow-hidden text-text-dim text-xs leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap">{place}</span>}
+           </span> : <span className="workspace-copy flex items-baseline flex-auto gap-[var(--space-2)] min-w-0">
+-            <span className={cn("workspace-name flex-[0_1_auto] min-w-0 overflow-hidden text-md leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap", selected ? "text-text-strong font-[var(--fw-selected)]" : "text-text-dim font-[var(--fw-regular)]", context && FILTER_DIM_TEXT)}>{shownTitle}</span>
++            <span className={cn("workspace-name flex-[0_1_auto] min-w-0 overflow-hidden text-md leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap", selected ? "text-text-strong font-[var(--fw-selected)]" : "text-text-dim font-[var(--fw-regular)]", context && FILTER_DIM_TEXT)}>{star}{shownTitle}</span>
+             {!compact && secondaryBranch && <span className={cn("worktree-workspace-label flex-1 min-w-0 overflow-hidden text-text-dim text-xs leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap", context && selected && "hidden")}>{secondaryBranch}</span>}
+             {branchTail && <span className={cn("workspace-branch-tail flex-[0_99999_auto] min-w-0 overflow-hidden text-text-dim text-sm leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap", !menuOpen && "[@media(hover:hover)_and_(pointer:fine)]:invisible [@media(hover:hover)_and_(pointer:fine)]:group-hover/wh:visible [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/wh:visible")}>{branchTail}</span>}
+             {foldedCount > 0 && <span className="workspace-fold-count flex-none text-text-dim text-xs tabular-nums leading-[var(--lh-tight)]" aria-hidden="true">+{foldedCount}</span>}
+@@ -1074,7 +1092,10 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+             <p className={PINNED_LABEL_CLASS} aria-hidden="true"><span className={PINNED_LABEL_SPAN_CLASS}><Pin />{t("Pinned")}</span></p>
              <ul className={cn(WORKSPACE_LIST_CLASS, "workspace-list-pinned", PINNED_LIST_CLASS)} aria-label={t("Pinned")}>{visibleGroups.pinned.map(renderGroup)}</ul>
            </>}
 -          <ul className={WORKSPACE_LIST_CLASS}>{visibleParts.people.map(renderGroup)}</ul>
++          {only && !entries.length && !filtering && <p className="tree-state" role="status">No favorite spaces. Open a space menu and choose Add to favorites.</p>}
 +          <ul className={WORKSPACE_LIST_CLASS}>{grouped
 +            ? renderSpaceTree(entries, (id, open) => setFolds((previous) => new Map(previous).set(id, open)), filtering, renderGroup)
 +            : visibleParts.people.map(renderGroup)}</ul>
            {visibleParts.background.length > 0 && <>
              <button type="button" className="workspace-background-toggle flex items-center w-full min-h-[var(--side-row)] mt-[var(--space-2)] mx-0 mb-0 p-0 border-0 rounded-md bg-transparent text-text-dim text-meta font-[var(--fw-semibold)] leading-[var(--lh-tight)] cursor-pointer hover-fine:hover:text-text" aria-expanded={!backgroundFolded} aria-controls={`${rosterId}-background`} onClick={toggleBackground}>
+               {backgroundFolded ? <ChevronRight className="workspace-background-caret flex-none w-[var(--space-4)] h-[var(--space-4)] mx-[calc((var(--side-box)-var(--space-4))/2)]" aria-hidden="true" /> : <ChevronDown className="workspace-background-caret flex-none w-[var(--space-4)] h-[var(--space-4)] mx-[calc((var(--side-box)-var(--space-4))/2)]" aria-hidden="true" />}
 diff --git a/apps/web/src/components/SidebarSplit.tsx b/apps/web/src/components/SidebarSplit.tsx
 index 23de343752ec1569610d516e49a89983465bf882..9d7eed78e6059678735395e4b7a06aeaa8cbead1 100644
 --- a/apps/web/src/components/SidebarSplit.tsx
 +++ b/apps/web/src/components/SidebarSplit.tsx
-@@ -112,4 +112,5 @@ export function SidebarSplit({ shell, order, split, controls, onSplit, onFold }:
+@@ -111,6 +111,7 @@ export function SidebarSplit({ shell, order, split, controls, onSplit, onFold }:
+     const folds = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => latest.current());
      observer.observe(box);
      const found = parts(box, order);
 +    if (found) observer.observe(found.footer);
      for (const section of found ? [found.top, found.bottom] : []) {
        observer.observe(section);
+       folds?.observe(section, { attributes: true, attributeFilter: ["class"] });
 diff --git a/apps/web/src/components/agentOwnMenu.ts b/apps/web/src/components/agentOwnMenu.ts
-index 7cfe96e4070eba94de438d89788cfeac85579d4c..24f4be4649c981f205dbacc8797d5ab4e83f7d86 100644
+index 7cfe96e4070eba94de438d89788cfeac85579d4c..bc931697a56cf5859b9fcfc52bc2f6e8b62dfcc1 100644
 --- a/apps/web/src/components/agentOwnMenu.ts
 +++ b/apps/web/src/components/agentOwnMenu.ts
-@@ -1,4 +1,5 @@
+@@ -1,5 +1,6 @@
 -import { useMemo, useSyncExternalStore } from "react";
 -import { Bell, BellOff, FolderInput, FolderOutput, Lock, LockOpen, Pin, PinOff } from "lucide-react";
 +import { Mods } from "./HerdrMods.tsx";
@@ -671,55 +841,50 @@ index 7cfe96e4070eba94de438d89788cfeac85579d4c..24f4be4649c981f205dbacc8797d5ab4
 +import { Bell, BellOff, FolderInput, FolderOutput, Lock, LockOpen, Star, Pin, PinOff } from "lucide-react";
  import type { Machine } from "../../../../packages/protocol/machines.ts";
  import { sidebarAgents } from "../../../../packages/protocol/agent-roster.ts";
-@@ -96,4 +97,5 @@ export function useAgentOwnMenu(machines: readonly Machine[], watching: boolean)
+ import { splitBackgroundRows, type AgentRow } from "../lib/agentRoster.ts";
+@@ -95,13 +96,14 @@ export function useAgentOwnMenu(machines: readonly Machine[], watching: boolean)
+    * Hide the Agents list) leaves out what only that list shows: the named groups, and a pin unless Agent locks makes it the
     * way to a lock
     */
 +  const { favorites, toggleFavorite } = useContext(Mods);
    const items = (row: AgentRow, options: { pin?: () => void; grouped?: (name: string) => void; listed?: boolean } = {}): RowMenuItem[] => {
      const listed = options.listed ?? true;
-@@ -102,5 +104,5 @@ export function useAgentOwnMenu(machines: readonly Machine[], watching: boolean)
+     const { machine, entry } = row;
+     const key = sidebarPinKey(machine.id, entry.pane.pane_id);
      const isPinned = pinned.includes(key);
      const background = groupNames.length > 0 && splitBackgroundRows([row], () => undefined, allRows).background.length > 0;
 -    return agentOwnMenuItems({
 +    const menu = agentOwnMenuItems({
        pinnable: listed || settings.agentLocks,
        pinned: isPinned,
-@@ -118,4 +120,10 @@ export function useAgentOwnMenu(machines: readonly Machine[], watching: boolean)
+       locked: locked.has(key),
+@@ -117,6 +119,12 @@ export function useAgentOwnMenu(machines: readonly Machine[], watching: boolean)
+       },
        t,
      });
 +    if (!watching && machine.id === "local" && favorites && toggleFavorite) {
-+      const id = entry.pane.pane_id;
++      const id = entry.workspace.workspace_id;
 +      const active = favorites.includes(id);
-+      menu.unshift({ id: "favorite", icon: Star, label: active ? "Remove from favorites" : "Add to favorites", run: () => toggleFavorite(id, !active) });
++      menu.unshift({ id: "favorite", icon: Star, label: active ? "Remove space from favorites" : "Add space to favorites", run: () => toggleFavorite(id, !active) });
 +    }
 +    return menu;
    };
    /** the row of a pane on a PC, as the host tree names it */
-diff --git a/apps/web/src/lib/headerSessions.ts b/apps/web/src/lib/headerSessions.ts
-index 8826d72d97eab2aebd3e1476a0420ce4f185d592..c2b3a65499f563a0f108ea7ac5dc6f18b93dbd89 100644
---- a/apps/web/src/lib/headerSessions.ts
-+++ b/apps/web/src/lib/headerSessions.ts
-@@ -115,5 +115,5 @@ export function useWaitingRosters(shown: readonly Machine[], selected: Machine |
- }
-
--const drawerHeaderStops = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>(".app-header .drawer-toggle, .app-header .drawer-head-title .pc-switch")];
-+const drawerHeaderStops = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>(".app-header .drawer-toggle, .app-header .host-limits-toggle, .app-header .host-star, .app-header .drawer-head-title .pc-switch")];
-
- const drawerReturnButton = (): HTMLElement | null => document.querySelector<HTMLElement>(".app-header .drawer-toggle");
+   const rowOf = (machineId: string, paneId: string): AgentRow | undefined => allRows.find(({ machine, entry }) => machine.id === machineId && entry.pane.pane_id === paneId);
 diff --git a/changelog.d/herdr-sidebar-mods.md b/changelog.d/herdr-sidebar-mods.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..3a158ce17cb55b10f3f39cf985b1b7ad16d4a4aa
+index 0000000000000000000000000000000000000000..8c5dbf95259b5ff38c8cce792178eca54ccfe5e7
 --- /dev/null
 +++ b/changelog.d/herdr-sidebar-mods.md
 @@ -0,0 +1,5 @@
 +### Added
 +- Local hosts can display nested Herdr App space groups and Agent Kit usage limits in the
 +  sidebar when the matching mods are installed and configured.
-+  The mobile header opens a separate limits panel. Quotas stay below the sidebar splitter,
-+  group by provider and include the weekday, date and local time of each known reset.
++  The footer star filters the group tree by favorite space. The gauge opens limits
++  grouped by provider with the weekday, date and local time of each known reset.
 diff --git a/docs/herdr-mods.md b/docs/herdr-mods.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..173f7dc0cb06e352d71d6ba48a252659c7483bb4
+index 0000000000000000000000000000000000000000..0786b39138a2babc760a5753626215544d64a277
 --- /dev/null
 +++ b/docs/herdr-mods.md
 @@ -0,0 +1,17 @@
@@ -735,11 +900,11 @@ index 0000000000000000000000000000000000000000..173f7dc0cb06e352d71d6ba48a252659
 +
 +The limits panel follows the collector's used or remaining setting. It shows reset times in the browser time zone and dims stale data. The visible client refreshes every ten seconds. Groups and limits fall back independently if unavailable. Neither is shared with watch-only clients or bridged machines.
 +
-+On a phone, tap the gauge next to the menu for a separate panel. In the sidebar, quotas stay below the adjustable agent list. The provider icon groups related rows, including Antigravity model pools and Flow credits. Reset labels include the weekday, date and time. After authentication, both requests start before the workspace view finishes loading.
++In the sidebar footer, the gauge opens a separate limits panel above the controls. The provider icon groups related rows, including Antigravity model pools and Flow credits. Reset labels include the weekday, date and time. After authentication, both requests start before the workspace view finishes loading. During refresh the host can reuse its previous sample for up to a minute after cache expiry.
 +
-+With agent-favorites installed, use an agent's menu to add or remove a favorite. On phones, the star beside the gauge and the star at the bottom of the sidebar open the same list. Select a name to focus it. The path shows its folders and space. Favorites use the kit.favorite label on live local herdr-core terminals. They are independent of pins, follow a terminal between spaces and end with that terminal. Only a controlling local client can update them. No mod means no favorite control.
++With Agent Kit 0.1.10 or later, use the space menu to add or remove a star. The footer star filters the existing group tree, including pinned spaces in their original folders. Tap again to restore normal folds. A star on an agent identifies its space. Closing an agent leaves its space starred. Pins are independent.
 +
-+While refreshing the collector, the host can reuse its previous sample for up to a minute after cache expiry.
++Only the local driver can change a live space. Ovis and Herdr App share machine-qualified space IDs in `space-favorites.json` in the configured Herdr App directory. Grant the service write access there only if trusted. Old terminal labels are ignored. When upgrading, star the corresponding spaces before closing the old terminals.
 diff --git a/packages/protocol/herdr-mods.ts b/packages/protocol/herdr-mods.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..7de4537dd61caf6709ddee62f689c4e2fdc68a1f

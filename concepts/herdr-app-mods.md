@@ -35,9 +35,10 @@ gone is dropped from its group once its machine's layout is readable again.
 
 One row per agent: its icon, name and every usage window the runtime reports (5h, 7d, a month, a
 spend cap), each a percent with a thin bar. The color follows usage: green, then the theme's
-working color from 70%, blocked color from 90%. Each bar has a centered reset line with the local weekday and time.
-It includes the numeric date at 86 pixels or wider and uses the system clock format at 110 pixels
-or wider. Narrower cells use a 24-hour clock. The mod reads regional settings once
+working color from 70%, blocked color from 90%. Each model uses one 20 px row.
+Cells at least 104 px wide show the local reset weekday and 24-hour time beside the percentage.
+Hover over a cell at any width for the full reset date and time.
+The mod reads regional settings once
 from `Get-Culture` on Windows, `locale -k LC_TIME` elsewhere, because the mod engine has no `Intl`.
 An agent that has limit resets to spend (Codex grants them) shows their count next to its name.
 Hover a window for used, left and the full reset time; hover the name for the data's age; click the header to refresh (it refreshes every 10 seconds).
@@ -132,8 +133,10 @@ New terminal IDs, agent sessions and other shells are outside its scope.
 
 Run `node tests/space-picker.mjs` and `bash tests/remember-cwd.sh` from the repository root.
 
-## Favorite agents
+## Favorite spaces
 
-Right-click an agent to add or remove a star. Click the star and count beside Sort to switch between favorites and the complete list. The line under an agent traces its folders. Hover for the full path. Pinning stays independent. A favorite belongs to a live terminal through its `kit.favorite` label, so deleting the terminal ends the favorite. This is shared host state, visible to other users of that core.
+Right-click a space and choose **Add to favorites** or **Remove from favorites**. The star in the Spaces header filters the existing tree and keeps the parent folders visible. Click again to return to the full tree. Agents still shows all agents with their space names and a small star for favorite spaces. The machine name appears when agents span multiple machines. Pinning is independent.
+
+Herdr App and Ovis share `space-favorites.json` in the Herdr App home directory. It stores space IDs including the machine prefix where applicable. Closing an agent leaves the space starred. On upgrade, star the spaces you want to keep. The old `kit.favorite` terminal labels are ignored.
 
 The installer replaces the standard Agents block in personal layouts, including the newer `sheet-side` variant, and preserves custom agent panels. Back up your layout before installation. The derived `agents` and `spaces` mods retain the Herdr notices and [Apache license](../herdr-app/LICENSE.Apache-2.0). See [Ovis extensions](../ovis/README.md) for mobile access.

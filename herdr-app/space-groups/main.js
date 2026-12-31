@@ -13,10 +13,18 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { pickFolder, notify, spaces, machines, panes, run, openOverlay, closeOverlay, props, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { appHome, checking, readTextFile, writeTextFile, pickFolder, notify, spaces, machines, panes, run, openOverlay, closeOverlay, props, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
 
 // Groups: [{ id, name, machine, parent, folded, spaces: [space id] }], siblings in array order.
 const KEY = "space-groups";
+const starsKey = "kit.space-favorites";
+const starsFile = () => appHome() + "/space-favorites.json";
+function parseStars(text) {
+  const ids = text === null ? [] : JSON.parse(text);
+  if (!Array.isArray(ids) || !ids.every(id => typeof id === "string")) throw new Error("Invalid favorites");
+  return new Set(ids);
+}
+const star = () => svg("mods/space-groups/star.svg").flex_none();
 const REQUEST = KEY + ".pick";
 const canPick = machine => !machine || (window()?.platform === "windows" && machine === "herdr-wsl");
 
@@ -92,6 +100,12 @@ export default class Spaces extends View {
     // The same mod opens as a group's menu or its name dialog.
     this.mode = props()?.menu ? "menu" : props()?.dialog ? "dialog" : "list";
     if (this.mode !== "list") return this.initOverlay(cx);
+    this.filterFolds = new Set();
+    this.stars = new Set(shared(starsKey) ?? []);
+    if (!checking()) {
+      this.refreshStars(cx);
+      cx.timer.every(3000, cx => this.refreshStars(cx));
+    }
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
@@ -120,7 +134,35 @@ export default class Spaces extends View {
     cx.timer.every(250, (cx) => this.checkNew(cx));
   }
 
+  refreshStars(cx, change) {
+    if (this.readingStars) return;
+    this.readingStars = true;
+    cx.spawn(async cx => {
+      try {
+        const text = await readTextFile(starsFile());
+        const ids = parseStars(text);
+        if (change) {
+          if (change.on) ids.add(change.space);
+          else ids.delete(change.space);
+          await writeTextFile(starsFile(), JSON.stringify([...ids]), text);
+        }
+        if (ids.size !== this.stars.size || [...ids].some(id => !this.stars.has(id))) {
+          this.stars = ids;
+          setShared(starsKey, [...ids]);
+          cx.notify();
+        }
+      } catch {
+        if (change) notify({ title: "Could not save favorite spaces", level: "error" });
+      } finally { this.readingStars = false; }
+    });
+  }
+
   checkNew(cx) {
+    const change = shared(starsKey + ".change");
+    if (change && !this.readingStars) {
+      setShared(starsKey + ".change", null);
+      if (Date.now() - change.time < 5000) this.refreshStars(cx, change);
+    }
     const request = shared(REQUEST);
     if (request) {
       setShared(REQUEST, null);
@@ -332,8 +374,9 @@ export default class Spaces extends View {
   }
 
   menu(w) {
-    // A popup is as tall as its items; height is only the most.
-    openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: w.id } } });
+    const git = this.git[where(w, panes())];
+    const menu = { space: w.id, active: this.stars.has(w.id), git: Boolean(git), linked: Boolean(git?.linked) };
+    openOverlay({ mod: "space-groups", kind: "popup", width: 216, height: 210, props: { menu } });
   }
 
   orderingDue(now) {
@@ -384,6 +427,9 @@ export default class Spaces extends View {
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed) {
     const rows = this.ordered();
+    if (this.only && !collapsed && !rows.some(r => this.stars.has(r.w.id))) {
+      return [div().px(8).text_size(12).text_color(t.dim).child("Right-click a space to add it to favorites.")];
+    }
     const draw = (list, m) => this.tree(list, m, t, collapsed);
     this.of = {};
     this.anchor = {};
@@ -398,6 +444,7 @@ export default class Spaces extends View {
     const machineNames = [null, ...remote];
     return machineNames.flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
+      if (this.only && !collapsed && !mine.some(r => this.stars.has(r.w.id))) return [];
       const repair = this.reconnecting[m];
       const machine = this.machines.find(k => k.name === m) ?? repair?.machine;
       const connected = !m || machine?.state === "connected";
@@ -494,6 +541,7 @@ export default class Spaces extends View {
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")))
+          .when(this.stars.has(w.id), el => el.child(star().size(12).text_color("#d9a441")))
           .child(div().flex_shrink(0).max_w(150).truncate().text_color(t.foreground).child(w.name))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
       );
@@ -516,13 +564,17 @@ export default class Spaces extends View {
       this.anchor[r.w.id] = own || !r.tree || !main ? r.w.id : main;
       if (!r.tree) main = r.w.id;
     }
+    const filtering = this.only && !rail;
+    if (filtering) list = list.filter(r => this.stars.has(r.w.id));
     const inside = (g) => list.filter((r) => this.of[r.w.id] === g.id)
       .sort((a, b) => g.spaces.indexOf(this.anchor[a.w.id]) - g.spaces.indexOf(this.anchor[b.w.id]) || list.indexOf(a) - list.indexOf(b));
     const all = (g) => [...inside(g), ...s.groups.filter((k) => k.parent === g.id).flatMap(all)];
     const out = [];
     const walk = (parent, depth) => {
-      for (const g of kids(s, parent, m)) {
+      for (const item of kids(s, parent, m)) {
+        const g = filtering ? { ...item, folded: this.filterFolds.has(item.id) } : item;
         const rows = all(g);
+        if (filtering && !rows.length) continue;
         const status = rows.map((r) => r.w.status).reduce((a, b) => ((RANK[b] ?? 0) > (RANK[a] ?? 0) ? b : a), null);
         out.push(rail ? this.groupRail(g, rows.length, status, t) : this.groupRow(g, depth, rows.length, status, t));
         if (g.folded) continue;
@@ -612,10 +664,14 @@ export default class Spaces extends View {
     if (!d) return;
     if (!moved) {
       if (d.kind === "space") run("space.select", { id: d.id });
+      else if (this.only) {
+        if (this.filterFolds.has(d.id)) this.filterFolds.delete(d.id);
+        else this.filterFolds.add(d.id);
+      }
       else this.edit((s) => { const g = s.groups.find((x) => x.id === d.id); if (g) g.folded = !g.folded; });
       return cx.notify();
     }
-    if (!o || o.id === d.id) return cx.notify();
+    if (this.only || !o || o.id === d.id) return cx.notify();
     const s = load();
     const find = (id) => s.groups.find((x) => x.id === id);
     if (d.kind === "space") {
@@ -689,6 +745,19 @@ export default class Spaces extends View {
 
   menuItems() {
     const p = props(), id = p.menu.id;
+    if (p.menu.space) {
+      const { space, active, git, linked } = p.menu;
+      const worktree = action => () => openOverlay({ mod: "worktree", kind: "dialog",
+        ...(action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: { space, action } });
+      return [
+        [active ? "Remove from favorites" : "Add to favorites", "star",
+          () => setShared(starsKey + ".change", { space, on: !active, time: Date.now() })],
+        ["Rename", "square-pen", () => run("space.rename", { id: space })],
+        ...(git ? [["New worktree", "git-branch", worktree("new")], ["Open worktree", "git-branch", worktree("open")]] : []),
+        ...(linked ? [["Remove worktree", "git-branch", worktree("remove")]] : []),
+        ["Close", "x", () => run("space.close", { id: space })],
+      ];
+    }
     const g = load().groups.find((x) => x.id === id);
     const dialog = (dialog) => () => openOverlay({ mod: "space-groups", kind: "dialog", width: 380, props: { dialog } });
     return !g ? [] : [
@@ -721,7 +790,7 @@ export default class Spaces extends View {
       .children(list.map(([label, icon], i) => h_flex().id(`gm-${i}`).h(31).px(8).gap(9).rounded(7).items_center()
         .text_color(t.foreground).when(i === this.at, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
         .on_click(() => choose(i))
-        .child(svg(`mods/workspace-chrome/${icon}.svg`).size(14).flex_none().text_color(t.muted))
+        .child((icon === "star" ? star() : svg("mods/workspace-chrome/" + icon + ".svg")).size(14).flex_none().text_color(t.muted))
         .child(div().flex_1().child(label))));
   }
 
@@ -779,6 +848,11 @@ export default class Spaces extends View {
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(!collapsed, el => el.child(div().flex_1().child("Spaces"))
+          .child(div().id("space-stars").size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+            .when(this.only, el => el.bg(t.selected).text_color("#d9a441")).hover(el => el.bg(t.hover))
+            .tooltip(this.only ? "Show all spaces" : "Show favorite spaces")
+            .on_click((_e, cx) => { this.only = !this.only; this.filterFolds.clear(); cx.notify(); })
+            .child(star().size(14)))
           .child(div().id("group-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
             .tooltip("New group").on_click(() => this.newGroup()).child(svg("mods/workspace-chrome/folder-plus.svg").size(14))))
         .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))

@@ -133,10 +133,10 @@ def main(argv):
     for aid in agents:
         if aid == "antigravity" and "command" not in (cfg.get("antigravity") or {}):
             sub_rows = 2 + (1 if (cfg.get("antigravity") or {}).get("flow_command") else 0)
-            rows_px += sub_rows * 28 + 4
+            rows_px += sub_rows * 20 + 4
         else:
-            rows_px += 30
-    height = 28 + rows_px + 6
+            rows_px += 20
+    height = 20 + rows_px + 4
     print(f"app home: {home}\nmachine: {on or 'this one'}")
     print(f"agent-limits: {', '.join(agents)} ({height} px)")
     if not dry:
