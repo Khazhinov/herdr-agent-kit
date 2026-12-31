@@ -352,10 +352,10 @@ index b0094470621dc0bd6ad241d09a3be108a3ff108e..acff69d4adab1b4e53057bee375a67e7
        "agent-actions flex items-center flex-none",
 diff --git a/apps/web/src/components/HerdrMods.css b/apps/web/src/components/HerdrMods.css
 new file mode 100644
-index 0000000000000000000000000000000000000000..6f834ac5afdd04e32187a1c2ca654cbad4e41484
+index 0000000000000000000000000000000000000000..b06e41581a36da36c0158a59c30799a8d20f2cf7
 --- /dev/null
 +++ b/apps/web/src/components/HerdrMods.css
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,67 @@
 +.host-folder, .host-limits { color: var(--text); font-size: 13px; }
 +.host-folder { display: flex; width: 100%; gap: 7px; align-items: center; min-height: 38px; background: transparent; border: none; border-radius: 7px; padding-inline: 4px 10px; cursor: pointer; font-variant-numeric: tabular-nums; }
 +.host-children { list-style: none; margin: 0; padding: 0; }
@@ -375,10 +375,12 @@ index 0000000000000000000000000000000000000000..6f834ac5afdd04e32187a1c2ca654cba
 +.host-meter > span { flex: 1; min-width: 0; padding-block: 4px; text-align: center; overflow-wrap: anywhere; }
 +.host-meter > .host-window { align-self: flex-end; }
 +.host-meter-label { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; text-align: right; column-gap: 3px; font-size: 11px; line-height: 1.3; }
-+.host-meter-label b { margin-inline-end: auto; }
-+.host-meter-label > span { color: var(--text-dim); font-size: 10px; }
++.host-meter-usage { display: inline-flex; align-items: baseline; gap: 3px; margin-inline-end: auto; min-width: 0; text-align: left; }
++.host-meter-usage b { white-space: nowrap; }
++.host-meter-usage > span { color: var(--text-dim); font-size: 10px; }
 +.host-meter-label time { color: var(--text-dim); font-size: 9px; }
-+.host-meter i { display: block; border-radius: 2px; height: 3px; background: color-mix(in srgb, currentColor 12%, transparent); margin-block: 2px; }
++.host-meter i { display: block; border-radius: 2px; height: 3px; background: color-mix(in srgb, currentColor 12%, transparent); }
++.host-window > i { margin-block: 5px 2px; }
 +
 +.host-meter-mark { display: grid; place-items: center; width: 19px; align-self: stretch; position: relative; }
 +.host-meter-mark[data-branch]::before, .host-meter-mark[data-branch]::after {
@@ -485,10 +487,10 @@ index 0000000000000000000000000000000000000000..5592bd49cc4e9095f12cc6ec74b56c7d
 +});
 diff --git a/apps/web/src/components/HerdrMods.tsx b/apps/web/src/components/HerdrMods.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..b667bc7b17b4d309f02623f3f365b18ac817f2e2
+index 0000000000000000000000000000000000000000..6193f4ee92dfd2263ecd98d3d6767df8ebc96e77
 --- /dev/null
 +++ b/apps/web/src/components/HerdrMods.tsx
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,171 @@
 +import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 +import { ChevronDown, ChevronRight, Folder, FolderOpen, Gauge, Star } from "lucide-react";
 +import type { HerdrMods, SpaceFolder } from "../../../../packages/protocol/herdr-mods.ts";
@@ -565,7 +567,7 @@ index 0000000000000000000000000000000000000000..b667bc7b17b4d309f02623f3f365b18a
 +const names: Record<string, string> = { codex: "Codex", claude: "Claude", antigravity: "Agy", opencode: "OpenCode", gemini: "Gemini" };
 +const resetDay = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 +const resetDate = new Intl.DateTimeFormat(undefined, { day: "2-digit", month: "2-digit" });
-+const resetTime = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
++const resetTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 +
 +export function LimitsButton() {
 +  const { limits } = useContext(Mods);
@@ -596,8 +598,10 @@ index 0000000000000000000000000000000000000000..b667bc7b17b4d309f02623f3f365b18a
 +        const reset = w.reset && w.reset * 1000 > Date.now() ? new Date(w.reset * 1000) : null;
 +        return <span key={i} className="host-window" title={reset?.toLocaleString()}>
 +          <span className="host-meter-label">
-+            <b>{value === null ? "?" : value + "%"}</b>
-+            <span>{w.name}</span>
++            <span className="host-meter-usage">
++              <span>{w.name}</span>
++              <b>{value === null ? "?" : value + "%"}</b>
++            </span>
 +            {reset && <time dateTime={reset.toISOString()}>{resetDay.format(reset)} {resetDate.format(reset)} {resetTime.format(reset)}</time>}
 +          </span>
 +          {value !== null && <i><i style={{ width: Math.max(0, Math.min(100, value)) + "%", background: (w.used ?? 0) >= 90 ? "#ee816d" : (w.used ?? 0) >= 70 ? "#dca844" : "#56b99e" }} /></i>}
@@ -890,7 +894,7 @@ index 7cfe96e4070eba94de438d89788cfeac85579d4c..bc931697a56cf5859b9fcfc52bc2f6e8
    const rowOf = (machineId: string, paneId: string): AgentRow | undefined => allRows.find(({ machine, entry }) => machine.id === machineId && entry.pane.pane_id === paneId);
 diff --git a/changelog.d/herdr-sidebar-mods.md b/changelog.d/herdr-sidebar-mods.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..eb9d38771803e147dd3a253b8f438decf90a3e3f
+index 0000000000000000000000000000000000000000..54319e5ecabb975e3db61a680e260df886dd7728
 --- /dev/null
 +++ b/changelog.d/herdr-sidebar-mods.md
 @@ -0,0 +1,5 @@
@@ -898,10 +902,10 @@ index 0000000000000000000000000000000000000000..eb9d38771803e147dd3a253b8f438dec
 +- Local hosts can display nested Herdr App space groups and Agent Kit usage limits in the
 +  sidebar when the matching mods are installed and configured.
 +  The footer star filters the group tree by favorite space. The gauge opens a panel
-+  as wide as the sidebar. Quotas show percentages on the left and periods and reset times on the right.
++  as wide as the sidebar. Quotas show the period and percentage on the left and a localized reset time on the right.
 diff --git a/docs/herdr-mods.md b/docs/herdr-mods.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..d6da2e270c21376456d5e97e7d36716179a95851
+index 0000000000000000000000000000000000000000..2d5f9456ca9f7c5e7cff1e3dae1dec2baf5614a4
 --- /dev/null
 +++ b/docs/herdr-mods.md
 @@ -0,0 +1,17 @@
@@ -917,7 +921,7 @@ index 0000000000000000000000000000000000000000..d6da2e270c21376456d5e97e7d367161
 +
 +The limits panel follows the collector's used or remaining setting. It shows reset times in the browser time zone and dims stale data. The visible client refreshes every ten seconds. Groups and limits fall back independently if unavailable. Neither is shared with watch-only clients or bridged machines.
 +
-+In the sidebar footer, the gauge opens a separate limits panel above the controls. The provider icon groups related rows, including Antigravity model pools and Flow credits. The panel matches the sidebar width. Above each bar, the percentage sits on the left and the period and smaller reset timestamp sit on the right. On narrow screens the timestamp can wrap to a second line. It includes the weekday, numeric date and local 24-hour time. After authentication, both requests start before the workspace view finishes loading. During refresh the host can reuse its previous sample for up to a minute after cache expiry.
++In the sidebar footer, the gauge opens a separate limits panel above the controls. The provider icon groups related rows, including Antigravity model pools and Flow credits. The panel matches the sidebar width. Above each bar, a muted period and the percentage stay together on the left. The smaller reset timestamp sits on the right. On narrow screens the timestamp can wrap to a second line. It uses the browser's regional settings for the weekday, numeric date and local time, including the hour cycle. After authentication, both requests start before the workspace view finishes loading. During refresh the host can reuse its previous sample for up to a minute after cache expiry.
 +
 +With Agent Kit 0.1.10 or later, use the space menu to add or remove a star. The footer star filters the existing group tree, including pinned spaces in their original folders. Tap again to restore normal folds. A star on an agent identifies its space. Closing an agent leaves its space starred. Pins are independent.
 +

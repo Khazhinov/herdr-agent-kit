@@ -10,7 +10,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, readTextFile, appHome, theme, shared, window } from "herdr";
+import { exec, readTextFile, writeTextFile, appHome, theme, shared, window } from "herdr";
 
 const EVERY = 10000; // a tap is written on every agent turn; limits.py answers in ~50 ms
 const STALE = 3 * 3600; // data older than this is dimmed
@@ -25,42 +25,45 @@ function span(sec) {
   return `${Math.floor(hours / 24)}d ${hours % 24}h`;
 }
 
-// The system's date and time format. The mod engine (QuickJS) has no Intl and
-// ignores locales, so the format is read from the OS once: .NET-style patterns
-// (H/HH/h/hh, mm, tt, d, MMMM) and short day and month names.
-let FMT = { time: "HH:mm", monthDay: "MMMM d", am: "AM", pm: "PM",
-  days: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
-  months: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] };
+// QuickJS has no Intl. Keep the last working host format across reloads.
+// On first launch show only the clock until the host reports its date order.
+let FMT = null;
+
+function validFormat(f) {
+  return typeof f?.time === "string" && /[Hh]/.test(f.time) && /m/.test(f.time)
+    && typeof f.date === "string" && f.date.includes("d") && f.date.includes("M")
+    && Array.isArray(f.days) && f.days.length === 7 && f.days.every(d => typeof d === "string" && d.length);
+}
 
 async function systemFormat() {
   if (window().platform === "windows") {
     const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $f=(Get-Culture).DateTimeFormat; "
-      + "@{time=$f.ShortTimePattern; monthDay=$f.MonthDayPattern; am=$f.AMDesignator; pm=$f.PMDesignator; "
-      + "days=$f.AbbreviatedDayNames; months=$f.AbbreviatedMonthGenitiveNames} | ConvertTo-Json -Compress";
-    const r = await exec("powershell.exe", ["-NoProfile", "-Command", ps]);
-    const f = JSON.parse(r.stdout);
-    return { ...f, months: f.months.slice(0, 12) };
+      + "@{time=$f.ShortTimePattern; date=$f.ShortDatePattern; sep=$f.DateSeparator; clock=$f.TimeSeparator; "
+      + "am=$f.AMDesignator; pm=$f.PMDesignator; days=$f.AbbreviatedDayNames} | ConvertTo-Json -Compress";
+    const r = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps]);
+    if (r.code !== 0) throw new Error("Get-Culture failed");
+    return JSON.parse(r.stdout.trim());
   }
-  // POSIX: `locale -k LC_TIME` prints abday="Sun;...", t_fmt="%r", d_fmt="%m/%d/%Y"...
   const r = await exec("locale", ["-k", "LC_TIME"]);
-  const k = Object.fromEntries([...r.stdout.matchAll(/^(\w+)="(.*)"$/gm)].map((m) => [m[1], m[2]]));
-  const ampm = (k.am_pm ?? "AM;PM").split(";");
+  const k = Object.fromEntries([...r.stdout.matchAll(/^(\w+)="(.*)"\r?$/gm)].map((m) => [m[1], m[2]]));
+  const [am, pm] = (k.am_pm ?? "AM;PM").split(";");
   return { time: /%[Irl]/.test(k.t_fmt ?? "") ? "h:mm tt" : "HH:mm",
-    monthDay: (k.d_fmt ?? "%m").indexOf("%d") < (k.d_fmt ?? "%m").indexOf("%m") ? "d MMMM" : "MMMM d",
-    am: ampm[0], pm: ampm[1], days: k.abday.split(";"), months: k.abmon.split(";") };
+    date: k.d_fmt.replace(/%[de]/g, "dd").replace(/%m/g, "MM"),
+    am, pm, days: k.abday.split(";") };
 }
 
-function fmt(pattern, d) {
-  const h = d.getHours(), two = (n) => String(n).padStart(2, "0");
-  return pattern.replace(/'([^']*)'|HH|H|hh|h|mm|tt|MMMM|MMM|dd|d/g, (m, quoted) =>
-    quoted !== undefined ? quoted : { HH: two(h), H: String(h), hh: two(h % 12 || 12), h: String(h % 12 || 12),
-      mm: two(d.getMinutes()), tt: h < 12 ? FMT.am : FMT.pm, MMMM: FMT.months[d.getMonth()],
-      MMM: FMT.months[d.getMonth()], dd: two(d.getDate()), d: String(d.getDate()) }[m]).trim();
-}
-
-function full(ts) {
-  const d = new Date(ts * 1000);
-  return `${FMT.days[d.getDay()]}, ${fmt(FMT.monthDay, d)}, ${fmt(FMT.time, d)}`;
+function resetLabel(ts, width = Infinity) {
+  const d = new Date(ts * 1000), h = d.getHours(), two = n => String(n).padStart(2, "0");
+  if (!FMT) return `${two(h)}:${two(d.getMinutes())}`;
+  const time = FMT.time.replace(/'([^']*)'|HH|H|hh|h|mm|tt|:/g, (m, quoted) =>
+    quoted ?? { HH: two(h), H: String(h), hh: two(h % 12 || 12), h: String(h % 12 || 12),
+      mm: two(d.getMinutes()), tt: h < 12 ? FMT.am : FMT.pm, ":": FMT.clock ?? ":" }[m]).trim();
+  const month = two(d.getMonth() + 1), day = two(d.getDate());
+  const sep = FMT.sep ?? FMT.date.match(/[.\/-]/)?.[0] ?? "/";
+  const date = FMT.date.indexOf("M") < FMT.date.indexOf("d") ? month + sep + day : day + sep + month;
+  const weekday = FMT.days[d.getDay()];
+  return [weekday, width >= 128 + Math.max(0, weekday.length + time.length - 8) * 5 ? date : "", time]
+    .filter(Boolean).join(" ");
 }
 
 // The program table's icon for an agent (as the + menu shows it), if Herdr knows the agent.
@@ -79,12 +82,35 @@ export default class AgentLimits extends View {
     this.width = 300;
     cx.timer.every(EVERY, (cx) => this.refresh(cx));
     this.refresh(cx);
+  }
+
+  refreshFormat(cx) {
+    if (this.readingFormat) return;
+    this.readingFormat = true;
+    this.hasFormat = false;
     cx.spawn(async (cx) => {
-      try { FMT = { ...FMT, ...(await systemFormat()) }; cx.notify(); } catch { /* keep the default */ }
+      const path = appHome() + "/agent-limits-format.json";
+      let cached = null;
+      try {
+        cached = await readTextFile(path);
+        const saved = JSON.parse(cached);
+        if (!FMT && validFormat(saved)) { FMT = saved; cx.notify(); }
+      } catch { /* A missing or damaged cache must not block the OS query. */ }
+      try {
+        const current = await systemFormat();
+        if (!validFormat(current)) return;
+        FMT = current;
+        this.hasFormat = true;
+        cx.notify();
+        const text = JSON.stringify(current);
+        if (text !== cached) await writeTextFile(path, text, cached);
+      } catch { /* Keep the last good format and retry failed queries on refresh. */ }
+      finally { this.readingFormat = false; }
     });
   }
 
-  refresh(cx) {
+  refresh(cx, manual = false) {
+    if (manual || !this.hasFormat) this.refreshFormat(cx);
     if (this.busy) return;
     this.busy = true;
     cx.spawn(async (cx) => {
@@ -117,21 +143,15 @@ export default class AgentLimits extends View {
     const breakdown = (known && !w.reset ? w.breakdown ?? [] : []).map((part) => `${part.name}: ${part.used}% of monthly budget`).join("; ");
     const tip = (!known ? `${w.name}: renewed since the last reading`
       : `${w.name}: ${Math.round(w.used)}% used, ${Math.round(100 - w.used)}% left`)
-      + (at ? `\nresets ${full(at)} (in ${span(at - now)})` : "")
+      + (at ? `\nresets ${resetLabel(at)} (in ${span(at - now)})` : "")
       + (w.detail ? `\n${w.detail}` : "")
       + (breakdown ? `\n${breakdown}` : "");
-    return v_flex().id(key).w(width).flex_none().gap(1).tooltip(tip)
+    return v_flex().id(key).w(width).flex_none().gap(3).tooltip(tip)
       .child(h_flex().w_full().gap(4).text_size(10.5).line_height(1.05).items_center()
-        .child(div().text_color(known ? t.foreground : t.dim).child(known ? value + "%" : "new"))
-        .child(div().flex_1().min_w(0).truncate().text_right().text_color(t.dim).child(w.name))
-        .when(Boolean(at) && width >= 104, el => {
-          const d = new Date(at * 1000);
-          const month = String(d.getMonth() + 1).padStart(2, "0");
-          const day = fmt("dd", d);
-          const date = FMT.monthDay.indexOf("M") < FMT.monthDay.indexOf("d") ? `${month}/${day}` : `${day}.${month}`;
-          const label = [FMT.days[d.getDay()], width >= 128 ? date : "", fmt("HH:mm", d)].filter(Boolean).join(" ");
-          return el.child(div().flex_none().text_size(9).text_color(t.dim).child(label));
-        }))
+        .child(div().min_w(0).truncate().text_size(10).text_color(t.dim).child(w.name))
+        .child(div().flex_none().text_color(known ? t.foreground : t.dim).child(known ? value + "%" : "new"))
+        .when(Boolean(at) && width >= 104, el =>
+          el.child(div().flex_1().min_w(0).text_right().text_size(9).text_color(t.dim).child(resetLabel(at, width)))))
       .child(div().h(3).w_full().rounded(2).bg(t.hover)
         .when(known, (el) => el.child(div().h_full().rounded(2).bg(this.tone(t, w.used)).w(Math.max(2, (width * Math.min(100, value)) / 100)))));
   }
@@ -163,7 +183,7 @@ export default class AgentLimits extends View {
     const { lead, slot, hasGrouped, tagW, width, singleWidth } = cols;
     const resets = a.resets?.available ?? 0;
     const rtip = `${resets} limit reset${resets === 1 ? "" : "s"} to spend`
-      + (a.resets?.expires_at ? `, the first expires ${full(a.resets.expires_at)}` : "");
+      + (a.resets?.expires_at ? `, the first expires ${resetLabel(a.resets.expires_at)}` : "");
     if (a.rows && a.rows.length > 0) {
       return v_flex().id(`limit-${a.id}`).flex_none().px(8).py(2).rounded(8)
         .when(Boolean(stale), (el) => el.opacity(0.55))
@@ -239,7 +259,7 @@ export default class AgentLimits extends View {
       .on_size_change((size, cx) => { if (Math.abs(size.width - this.width) > 1) { this.width = size.width; cx.notify(); } })
       .child(h_flex().id("limits-head").h(rail ? 14 : 20).flex_none().pl(rail ? 0 : 16).pr(rail ? 0 : 10).items_center().text_size(11.5).text_color(t.dim)
         .when(rail, (el) => el.justify_center().child(div().w(20).h(1).bg(t.border)))
-        .cursor_pointer().on_click((_e, cx) => this.refresh(cx))
+        .cursor_pointer().on_click((_e, cx) => this.refresh(cx, true))
         .tooltip(this.error ?? "Click to refresh")
         .when(!rail, (el) => el.child(div().flex_1().child(this.data?.show === "left" ? "Limits left" : "Limits used")))
         .when(Boolean(this.error), (el) => el.child(div().size(6).flex_none().rounded(3).bg(t.blocked))))

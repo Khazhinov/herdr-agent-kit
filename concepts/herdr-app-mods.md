@@ -36,12 +36,14 @@ gone is dropped from its group once its machine's layout is readable again.
 One row per agent: its icon, name and every usage window the runtime reports (5h, 7d, a month, a
 spend cap), each a percent with a thin bar. The color follows usage: green, then the theme's
 working color from 70%, blocked color from 90%. Each model uses one 20 px row.
-Each bar shows the percentage on the left and the period on the right. Cells at least 104 px
-wide show the local reset weekday and 24-hour time in smaller type after the period. At 128 px or wider the
-numeric date appears between them in the system's month and day order.
-Hover over a cell at any width for the full reset date and time.
-The mod reads regional settings once
-from `Get-Culture` on Windows, `locale -k LC_TIME` elsewhere, because the mod engine has no `Intl`.
+Above each bar, a muted period and the percentage sit on the left. The smaller reset label
+sits on the right with a 3 px gap above the bar. From 104 px it shows the weekday and local
+time. From 128 px it adds the numeric date when the clock and weekday fit.
+Hover at any width for the full reset label. Click the header to reload regional settings.
+QuickJS has no Intl. The mod reads the host's short date order, separator and clock format
+from Get-Culture on Windows or LC_TIME on POSIX. It caches the last successful reading
+in `agent-limits-format.json` in the app home and retries failed queries on refresh.
+With no saved settings it shows only the clock until the first successful reading.
 An agent that has limit resets to spend (Codex grants them) shows their count next to its name.
 Hover a window for used, left and the full reset time; hover the name for the data's age; click the header to refresh (it refreshes every 10 seconds).
 Claude's limits come with its API answers, so they change when a session makes a request and the

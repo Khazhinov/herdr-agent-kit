@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 - 2026-12-31
+
+- Keep the period and percentage together on the left, align the reset label on the right and add space above the bars in Herdr App and Ovis.
+- Use the system date order, separator and clock in Herdr App. Reuse the last working format and retry on failure. Ovis follows the browser's locale and hour cycle.
+- Update the optional Ovis mod patch for 0.5.19. The independent Chat patch is unchanged.
+
 ## 0.2.0 - 2026-12-31
 
 - Support asynchronous MCP requests with `ask --async`, `wait` and `result`. Resume a timed-out request by ID without resending. Use a fresh ID for each new request.

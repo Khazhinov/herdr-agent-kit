@@ -543,6 +543,10 @@ class Limits(unittest.TestCase):
                 self.assertEqual(build.return_value.open.call_count, 2)
                 refresh.assert_not_called()
 
+    @unittest.skipUnless(limits.shutil.which("node"), "Node is needed for the mod locale regression")
+    def test_mod_reset_locale_and_layout(self):
+        limits.subprocess.run(["node", "tests/agent-limits.mjs"], cwd=limits.HUB, check=True)
+
     @unittest.skipUnless(limits.shutil.which("node"), "Node is needed to execute the mod tooltip regression")
     def test_kimi_monthly_tooltip_hides_breakdown_after_reset(self):
         self.reg.write_text('[limits]\nagents = ["kimi"]\n')
@@ -560,8 +564,8 @@ const element = new Proxy({}, {get: (_, method) => (...args) => {
   return element;
 }});
 const draw = () => element;
-const Cell = new Function("v_flex", "h_flex", "div", "full", "span", "when",
-  "return class { cell(" + input.cell + " }")(draw, draw, draw, () => "date", () => "time", () => "time");
+const Cell = new Function("v_flex", "h_flex", "div", "resetLabel", "span",
+  "return class { cell(" + input.cell + " }")(draw, draw, draw, () => "date", () => "time");
 const view = new Cell();
 console.log(JSON.stringify(input.windows.map((window) => {
   view.cell(window, 1000, {}, "test", "used", 100);
