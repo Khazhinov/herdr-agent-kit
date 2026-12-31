@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 - 2026-12-31
+
+- Keep grouped limits inside the Ovis sidebar above the footer buttons. Resizing the agent list leaves them in place.
+- Show limits by default on phones. The gauge toggles the section and the browser remembers the choice across menu closes and reloads. Desktop limits stay visible.
+- Update the optional mod patch for Ovis 0.5.19 and add a regression test for mobile and desktop layouts. The independent Chat patch is unchanged.
+
 ## 0.2.1 - 2026-12-31
 
 - Keep the period and percentage together on the left, align the reset label on the right and add space above the bars in Herdr App and Ovis.

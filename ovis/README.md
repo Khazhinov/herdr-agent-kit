@@ -39,12 +39,12 @@ Install the [Herdr App mods](../concepts/herdr-app-mods.md) first for the sideba
 
 Open a space menu to add or remove a star. An agent menu changes the favorite for its entire space. The star in the sidebar footer filters the existing tree, keeping the parent folders visible. Tap again to restore the full tree. The agent list stays visible with space names. Stars are shared with Herdr App and survive closing an agent. Edit folders in Herdr App.
 
-The gauge beside the star opens grouped limits above the footer, independently of the height of the agent list. The panel matches the sidebar width. The muted period and percentage stay together on the left. The smaller reset label aligns right and wraps on narrow screens. The browser supplies the locale, hour cycle and time zone. A 5 px gap separates the labels from the bar. Cached samples can appear during refresh. Watch-only and bridged clients do not get these controls.
+Grouped limits sit above the sidebar buttons, independent of the agent list height. They stay visible on desktop. On phones, tap the gauge beside the star to hide or show the section. It starts visible. The browser remembers your choice across menu closes and reloads. The muted period and percentage stay together on the left. The smaller reset label aligns right and wraps on narrow screens. The browser supplies the locale, hour cycle and time zone. A 5 px gap separates the labels from the bar. Cached samples can appear during refresh. Watch-only and bridged clients do not get these controls.
 
 A single identifiable queued message can be recalled and sent after its draft matches. An ambiguous draft stays untouched. Terminal confirmation relies on a new matching completed transcript item. An identical manual message can be indistinguishable. Check the terminal before retrying an unconfirmed message.
 
 ## Verification and rollback
 
-Tested each patch and both together on the pinned checkout, including reverse application. Check a nested group, a favorite after refresh, a quota reset time and the normal layout without host mods. Before committing, undo the staged patch from the Kit root with `python3 ovis/install.py ../ovis-kit --part both --remove`. It refuses changed files. After committing, revert your local patch commit and rebuild. To undo deployment, restore the previous server and web assets together.
+Tested each patch and both together on the pinned checkout, including reverse application. Check a nested group, a favorite after refresh, a quota reset time, drawer visibility after reload and the normal layout without host mods. Before committing, undo the staged patch from the Kit root with `python3 ovis/install.py ../ovis-kit --part both --remove`. It refuses changed files. After committing, revert your local patch commit and rebuild. To undo deployment, restore the previous server and web assets together.
 
 Ovis source excerpts are covered by [the Ovis MIT license](LICENSE.ovis).

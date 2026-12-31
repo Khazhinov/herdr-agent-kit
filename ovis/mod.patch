@@ -352,10 +352,10 @@ index b0094470621dc0bd6ad241d09a3be108a3ff108e..acff69d4adab1b4e53057bee375a67e7
        "agent-actions flex items-center flex-none",
 diff --git a/apps/web/src/components/HerdrMods.css b/apps/web/src/components/HerdrMods.css
 new file mode 100644
-index 0000000000000000000000000000000000000000..b06e41581a36da36c0158a59c30799a8d20f2cf7
+index 0000000000000000000000000000000000000000..4f442a3dd3442e2565175740b87ecd37af4de259
 --- /dev/null
 +++ b/apps/web/src/components/HerdrMods.css
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,58 @@
 +.host-folder, .host-limits { color: var(--text); font-size: 13px; }
 +.host-folder { display: flex; width: 100%; gap: 7px; align-items: center; min-height: 38px; background: transparent; border: none; border-radius: 7px; padding-inline: 4px 10px; cursor: pointer; font-variant-numeric: tabular-nums; }
 +.host-children { list-style: none; margin: 0; padding: 0; }
@@ -389,29 +389,20 @@ index 0000000000000000000000000000000000000000..b06e41581a36da36c0158a59c30799a8
 +.host-meter-mark[data-branch]::before { top: 0; bottom: 0; width: 1px; }
 +.host-meter-mark[data-branch=end]::before { bottom: 50%; }
 +.host-meter-mark[data-branch]::after { top: 50%; width: 8px; height: 1px; }
-+#workspace-drawer { anchor-name: --host-drawer; }
-+#host-limits-panel {
-+  position: fixed;
-+  inset: auto auto calc(58px + env(safe-area-inset-bottom, 0px)) 0;
-+  margin: 0;
-+  box-sizing: border-box;
-+  width: var(--sidebar-shown-w);
-+  max-height: calc(100dvh - 80px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px));
-+  overflow: auto;
++.host-limits {
++  margin-inline: calc(var(--space-2) - var(--side-gutter));
++  max-height: 35vh;
++  max-height: 35dvh;
++  overflow-y: auto;
 +  overscroll-behavior: contain;
-+  padding: 4px 8px 10px calc(8px + env(safe-area-inset-left, 0px));
-+  border: 1px solid var(--border-hairline);
-+  border-radius: 14px;
-+  background: var(--bg-panel);
-+  box-shadow: 0 8px 30px #0004;
++  border-top: 1px solid var(--border-hairline);
++  padding-bottom: var(--space-2);
 +}
-+@supports (width: anchor-size(width)) {
-+  #host-limits-panel { width: anchor-size(--host-drawer width, var(--sidebar-shown-w)); }
++.sidebar-footer-row .host-limits-toggle[aria-expanded=true] {
++  background: var(--side-hover);
 +}
-+@media (max-width: 768px) {
-+  #host-limits-panel {
-+    --sidebar-shown-w: min(80vw, var(--sidebar-w) - var(--space-5));
-+  }
++.sidebar-footer-row .host-limits-toggle[aria-expanded=true] svg {
++  color: var(--accent);
 +}
 +.sidebar-footer-row > .sidebar-footer-action:is(.host-star, .host-limits-toggle, .sidebar-footer-settings) {
 +  flex: 0 0 var(--side-row);
@@ -446,12 +437,14 @@ index 0000000000000000000000000000000000000000..038980a700c8eaf15509930ffe0e73d5
 +});
 diff --git a/apps/web/src/components/HerdrMods.test.ts b/apps/web/src/components/HerdrMods.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..5592bd49cc4e9095f12cc6ec74b56c7d8aee02e4
+index 0000000000000000000000000000000000000000..aaa3d23f98c0b3d57f034bf073662d90cc73db84
 --- /dev/null
 +++ b/apps/web/src/components/HerdrMods.test.ts
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,69 @@
 +import { expect, test } from "bun:test";
-+import { groupSpaces, visibleWorkspaceRows } from "./HerdrMods.tsx";
++import { act, createElement } from "react";
++import { openPage } from "../lib/page.fixture.ts";
++import { groupSpaces, Mods, useSidebarLimits, visibleWorkspaceRows } from "./HerdrMods.tsx";
 +
 +import { filterWorkspaceGroups } from "../lib/sidebarFilter.ts";
 +
@@ -485,12 +478,44 @@ index 0000000000000000000000000000000000000000..5592bd49cc4e9095f12cc6ec74b56c7d
 +  expect(visibleWorkspaceRows(tree)).toEqual([rows[1]!]);
 +  expect(visibleWorkspaceRows(groupSpaces(groups, rows, new Map(), false))).toEqual([rows[2]!]);
 +});
++
++test("drawer limits remember both choices without hiding desktop limits", async () => {
++  const page = openPage();
++  const row = { agent: "codex", label: "All", credits: 0, stale: false, text: "", windows: [] };
++  function Footer({ drawer }: { drawer: boolean }) {
++    const { panel, button } = useSidebarLimits(drawer);
++    return createElement("footer", null, panel, button);
++  }
++  const render = (drawer: boolean) => page.render(createElement(Mods.Provider,
++    { value: { groups: [], limits: [row], left: false } }, createElement(Footer, { drawer })));
++  const panel = () => page.one<HTMLElement>("#host-limits-panel");
++  const toggle = () => act(async () => { page.one<HTMLButtonElement>("button").click(); });
++  try {
++    await render(true);
++    expect(panel().hasAttribute("popover")).toBe(false);
++    expect(panel().hidden).toBe(false);
++    await toggle();
++    await page.render(null);
++    await render(true);
++    expect(panel().hidden).toBe(true);
++    expect(page.one("button").getAttribute("aria-expanded")).toBe("false");
++    await render(false);
++    expect(panel().hidden).toBe(false);
++    expect(page.container.querySelector("button")).toBeNull();
++    await render(true);
++    expect(panel().hidden).toBe(true);
++    await toggle();
++    await page.render(null);
++    await render(true);
++    expect(panel().hidden).toBe(false);
++  } finally { await page.close(); }
++});
 diff --git a/apps/web/src/components/HerdrMods.tsx b/apps/web/src/components/HerdrMods.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..6193f4ee92dfd2263ecd98d3d6767df8ebc96e77
+index 0000000000000000000000000000000000000000..50447a8ede93dcae71a7ff56f445397a37138c2f
 --- /dev/null
 +++ b/apps/web/src/components/HerdrMods.tsx
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,178 @@
 +import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 +import { ChevronDown, ChevronRight, Folder, FolderOpen, Gauge, Star } from "lucide-react";
 +import type { HerdrMods, SpaceFolder } from "../../../../packages/protocol/herdr-mods.ts";
@@ -569,19 +594,23 @@ index 0000000000000000000000000000000000000000..6193f4ee92dfd2263ecd98d3d6767df8
 +const resetDate = new Intl.DateTimeFormat(undefined, { day: "2-digit", month: "2-digit" });
 +const resetTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 +
-+export function LimitsButton() {
-+  const { limits } = useContext(Mods);
-+  if (!limits.length) return null;
-+  return <>
-+    <button type="button" className="btn btn-ghost sidebar-footer-action host-limits-toggle" popoverTarget="host-limits-panel"
-+      aria-label="Agent limits" title="Agent limits"><Gauge aria-hidden="true" /></button>
-+    <div id="host-limits-panel" popover="auto" role="region" aria-label="Agent limits"><AgentLimits /></div>
-+  </>;
-+}
++const drawerLimitsKey = "ovis.herdr.drawerLimits";
 +
-+function AgentLimits() {
++export function useSidebarLimits(drawer: boolean) {
 +  const { limits, left } = useContext(Mods);
-+  if (!limits.length) return null;
++  const [open, setOpen] = useState(() => {
++    try { return window.localStorage.getItem(drawerLimitsKey) !== "hidden"; }
++    catch { return true; }
++  });
++  function toggle() {
++    setOpen(!open);
++    try { window.localStorage.setItem(drawerLimitsKey, open ? "hidden" : "shown"); }
++    catch { /* Keep the choice for this view when storage is unavailable. */ }
++  }
++  if (!limits.length) return { panel: null, button: null };
++  const button = drawer && <button type="button" className="btn btn-ghost sidebar-footer-action host-limits-toggle"
++    aria-label="Agent limits" title={open ? "Hide agent limits" : "Show agent limits"}
++    aria-controls="host-limits-panel" aria-expanded={open} onClick={toggle}><Gauge aria-hidden="true" /></button>;
 +  const title = "Limits · " + (left ? "remaining" : "used");
 +  const meters = limits.map((row, index) => {
 +    const name = Object.hasOwn(names, row.agent) ? names[row.agent] : row.agent;
@@ -609,7 +638,10 @@ index 0000000000000000000000000000000000000000..6193f4ee92dfd2263ecd98d3d6767df8
 +      })}
 +    </div>;
 +  });
-+  return <div className="host-limits"><h2>{title}</h2>{meters}</div>;
++  const panel = <section id="host-limits-panel" className="host-limits" aria-label="Agent limits" hidden={drawer && !open}>
++    <h2>{title}</h2>{meters}
++  </section>;
++  return { panel, button };
 +}
 +
 +type Space = { workspace_id: string; agent_status: string };
@@ -663,19 +695,34 @@ index 0000000000000000000000000000000000000000..6193f4ee92dfd2263ecd98d3d6767df8
 +  });
 +}
 diff --git a/apps/web/src/components/MachineSidebar.tsx b/apps/web/src/components/MachineSidebar.tsx
-index db6140407845e635190b333f44f961a871a35d0e..a343fbe4cc98ff7afa96eaeb582190db158d5cba 100644
+index db6140407845e635190b333f44f961a871a35d0e..edf7714f0339aabf5ec4e06a96efcf630bd7ba3f 100644
 --- a/apps/web/src/components/MachineSidebar.tsx
 +++ b/apps/web/src/components/MachineSidebar.tsx
 @@ -1,3 +1,4 @@
-+import { LimitsButton, FavoritesButton } from "./HerdrMods.tsx";
++import { FavoritesButton, useSidebarLimits } from "./HerdrMods.tsx";
  import { tally } from "../lib/usageCounters.ts";
  import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
  import { ArrowDownAZ, ChevronDown, ChevronRight, Download, EyeOff, Pencil, Plug, Plus, RefreshCw, Search, Settings, Trash2, Unplug, X } from "lucide-react";
-@@ -467,6 +468,7 @@ export function MachineSidebar(props: Props) {
+@@ -281,6 +282,8 @@ export function MachineSidebar(props: Props) {
+     cancelAnimationFrame(settleFrame.current);
+     settleFrame.current = requestAnimationFrame(() => { if (emptyField.current && !insideSidebar(document.activeElement)) closeFilter(); });
+   };
++  const localMods = props.selectedMachineId === "local" && !props.watching;
++  const limits = useSidebarLimits(useMediaQuery(DRAWER_QUERY));
+   const drawerOpen = props.drawerOpen === true;
+   const stepRows = (event: KeyboardEvent<HTMLDivElement>) => {
+     if ((event.key !== "ArrowUp" && event.key !== "ArrowDown") || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+@@ -463,10 +466,13 @@ export function MachineSidebar(props: Props) {
+     {!hideAgentsList && !settings.agentGroups && !workspacesOnly && !agentsOnly && <SidebarSplit shell={shell} order={order} split={splits[order]} controls={listId} onSplit={changeSplit} onFold={foldSections} />}
+     {!hideAgentsList && !settings.agentGroups && !workspacesOnly && !agentsOnly && agentList}
+     <footer className="sidebar-footer">
++      {localMods && limits.panel}
+       {props.footerStart}
        {/* no Install app here: a page knows it is installed only in the app's own window, so a row kept
            showing in every tab. */}
        <div className="sidebar-footer-row">
-+        {props.selectedMachineId === "local" && !props.watching && <>{!agentsOnly && <FavoritesButton />}<LimitsButton /></>}
++        {localMods && !agentsOnly && <FavoritesButton />}
++        {localMods && limits.button}
          <button className="btn btn-ghost sidebar-footer-action sidebar-footer-settings" aria-label={t("Settings")} title={t("Settings (⌘⇧,)")} onClick={() => { tally(() => props.actions.counted?.("settings", "button")); props.actions.openSettings(); }}><Settings aria-hidden="true" /></button>
          <UsageMeters watching={props.watching} onLocalLogin={props.watching ? undefined : props.onUsageLogin} />
        </div>
@@ -894,18 +941,18 @@ index 7cfe96e4070eba94de438d89788cfeac85579d4c..bc931697a56cf5859b9fcfc52bc2f6e8
    const rowOf = (machineId: string, paneId: string): AgentRow | undefined => allRows.find(({ machine, entry }) => machine.id === machineId && entry.pane.pane_id === paneId);
 diff --git a/changelog.d/herdr-sidebar-mods.md b/changelog.d/herdr-sidebar-mods.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..54319e5ecabb975e3db61a680e260df886dd7728
+index 0000000000000000000000000000000000000000..349febdc6ad548d15f553686550c47126a197d78
 --- /dev/null
 +++ b/changelog.d/herdr-sidebar-mods.md
 @@ -0,0 +1,5 @@
 +### Added
 +- Local hosts can display nested Herdr App space groups and Agent Kit usage limits in the
 +  sidebar when the matching mods are installed and configured.
-+  The footer star filters the group tree by favorite space. The gauge opens a panel
-+  as wide as the sidebar. Quotas show the period and percentage on the left and a localized reset time on the right.
++  The footer star filters the group tree by favorite space. Limits stay in the footer on desktop.
++  On phones the gauge toggles the section and the browser remembers the choice. Quotas show the period and percentage on the left and a localized reset time on the right.
 diff --git a/docs/herdr-mods.md b/docs/herdr-mods.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..2d5f9456ca9f7c5e7cff1e3dae1dec2baf5614a4
+index 0000000000000000000000000000000000000000..9d93605a8ad40d80e47dc6c9af8761d490cd14b4
 --- /dev/null
 +++ b/docs/herdr-mods.md
 @@ -0,0 +1,17 @@
@@ -921,7 +968,7 @@ index 0000000000000000000000000000000000000000..2d5f9456ca9f7c5e7cff1e3dae1dec2b
 +
 +The limits panel follows the collector's used or remaining setting. It shows reset times in the browser time zone and dims stale data. The visible client refreshes every ten seconds. Groups and limits fall back independently if unavailable. Neither is shared with watch-only clients or bridged machines.
 +
-+In the sidebar footer, the gauge opens a separate limits panel above the controls. The provider icon groups related rows, including Antigravity model pools and Flow credits. The panel matches the sidebar width. Above each bar, a muted period and the percentage stay together on the left. The smaller reset timestamp sits on the right. On narrow screens the timestamp can wrap to a second line. It uses the browser's regional settings for the weekday, numeric date and local time, including the hour cycle. After authentication, both requests start before the workspace view finishes loading. During refresh the host can reuse its previous sample for up to a minute after cache expiry.
++Limits sit in the sidebar footer above the controls. On desktop they stay visible. In the phone drawer, tap the gauge to hide or show them. They start visible. The browser remembers the choice across drawer closes and reloads, independently of the desktop view. The provider icon groups related rows, including Antigravity model pools and Flow credits. Resizing the agent list leaves the limits in place. Above each bar, a muted period and the percentage stay together on the left. The smaller reset timestamp sits on the right. On narrow screens the timestamp can wrap to a second line. It uses the browser's regional settings for the weekday, numeric date and local time, including the hour cycle. After authentication, both requests start before the workspace view finishes loading. During refresh the host can reuse its previous sample for up to a minute after cache expiry.
 +
 +With Agent Kit 0.1.10 or later, use the space menu to add or remove a star. The footer star filters the existing group tree, including pinned spaces in their original folders. Tap again to restore normal folds. A star on an agent identifies its space. Closing an agent leaves its space starred. Pins are independent.
 +
