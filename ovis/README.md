@@ -39,7 +39,7 @@ Install the [Herdr App mods](../concepts/herdr-app-mods.md) first for the sideba
 
 Open a space menu to add or remove a star. An agent menu changes the favorite for its entire space. The star in the sidebar footer filters the existing tree, keeping the parent folders visible. Tap again to restore the full tree. The agent list stays visible with space names. Stars are shared with Herdr App and survive closing an agent. Edit folders in Herdr App.
 
-The gauge beside the star opens grouped limits above the footer, independently of the height of the agent list. Dates use the browser's time zone. Cached samples can appear during refresh. Watch-only and bridged clients do not get these controls.
+The gauge beside the star opens grouped limits above the footer, independently of the height of the agent list. The panel matches the sidebar width. Each bar shows the percentage on the left and the period and smaller reset label on the right. The label uses the browser's time zone and wraps on narrow screens. Cached samples can appear during refresh. Watch-only and bridged clients do not get these controls.
 
 A single identifiable queued message can be recalled and sent after its draft matches. An ambiguous draft stays untouched. Terminal confirmation relies on a new matching completed transcript item. An identical manual message can be indistinguishable. Check the terminal before retrying an unconfirmed message.
 

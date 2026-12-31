@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.12 - 2026-12-31
+
+- Show quota percentages on the left and periods and smaller reset timestamps on the right in Herdr App and Ovis. Match the Ovis limits popover to the sidebar width.
+
 ## 0.1.11 - 2026-12-31
 
 - Restore left-aligned periods and percentages above Herdr quota bars. Align reset times to the right and include the date in wider cells. Keep the compact row height.

@@ -122,15 +122,15 @@ export default class AgentLimits extends View {
       + (breakdown ? `\n${breakdown}` : "");
     return v_flex().id(key).w(width).flex_none().gap(1).tooltip(tip)
       .child(h_flex().w_full().gap(4).text_size(10.5).line_height(1.05).items_center()
-        .child(div().text_color(t.dim).child(w.name))
         .child(div().text_color(known ? t.foreground : t.dim).child(known ? value + "%" : "new"))
+        .child(div().flex_1().min_w(0).truncate().text_right().text_color(t.dim).child(w.name))
         .when(Boolean(at) && width >= 104, el => {
           const d = new Date(at * 1000);
           const month = String(d.getMonth() + 1).padStart(2, "0");
           const day = fmt("dd", d);
           const date = FMT.monthDay.indexOf("M") < FMT.monthDay.indexOf("d") ? `${month}/${day}` : `${day}.${month}`;
           const label = [FMT.days[d.getDay()], width >= 128 ? date : "", fmt("HH:mm", d)].filter(Boolean).join(" ");
-          return el.child(div().flex_1().min_w(0).truncate().text_right().text_size(10).text_color(t.dim).child(label));
+          return el.child(div().flex_none().text_size(9).text_color(t.dim).child(label));
         }))
       .child(div().h(3).w_full().rounded(2).bg(t.hover)
         .when(known, (el) => el.child(div().h_full().rounded(2).bg(this.tone(t, w.used)).w(Math.max(2, (width * Math.min(100, value)) / 100)))));
