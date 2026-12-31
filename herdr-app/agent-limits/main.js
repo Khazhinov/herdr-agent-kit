@@ -58,12 +58,15 @@ function fmt(pattern, d) {
       MMM: FMT.months[d.getMonth()], dd: two(d.getDate()), d: String(d.getDate()) }[m]).trim();
 }
 
-// The reset moment, short: a time today, a weekday and time this week, a date later on.
-function when(ts, now) {
+// Keep the weekday and time even across a week boundary.
+function when(ts, width) {
   const d = new Date(ts * 1000);
-  if (d.toDateString() === new Date(now * 1000).toDateString()) return fmt(FMT.time, d);
-  if (ts - now < 6 * 86400) return `${FMT.days[d.getDay()]} ${fmt(FMT.time, d)}`;
-  return fmt(FMT.monthDay, d);
+  const day = FMT.days[d.getDay()];
+  if (width < 86) return `${day} ${fmt("HH:mm", d)}`;
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const date = fmt("dd", d);
+  const stamp = FMT.monthDay.indexOf("M") < FMT.monthDay.indexOf("d") ? `${month}/${date}` : `${date}.${month}`;
+  return `${day} ${stamp} ${fmt(width < 110 ? "HH:mm" : FMT.time, d)}`;
 }
 
 function full(ts) {
@@ -128,13 +131,13 @@ export default class AgentLimits extends View {
       + (at ? `\nresets ${full(at)} (in ${span(at - now)})` : "")
       + (w.detail ? `\n${w.detail}` : "")
       + (breakdown ? `\n${breakdown}` : "");
-    return v_flex().id(key).w(width).flex_none().gap(4).tooltip(tip)
-      .child(h_flex().gap(4).text_size(10.5).items_center()
+    return v_flex().id(key).w(width).flex_none().items_center().gap(1).tooltip(tip)
+      .child(h_flex().gap(4).text_size(10.5).line_height(1.05).items_center()
         .child(div().text_color(t.dim).child(w.name))
-        .child(div().text_color(known ? t.foreground : t.dim).child(known ? `${value}%` : "new"))
-        .when(Boolean(at) && width >= 84, (el) => el.child(div().flex_1().min_w(0).truncate().text_right().text_color(t.dim).child(when(at, now)))))
-      .child(div().h(4).w_full().rounded(2).bg(t.hover)
-        .when(known, (el) => el.child(div().h_full().rounded(2).bg(this.tone(t, w.used)).w(Math.max(2, (width * Math.min(100, value)) / 100)))));
+        .child(div().text_color(known ? t.foreground : t.dim).child(known ? `${value}%` : "new")))
+      .child(div().h(3).w_full().rounded(2).bg(t.hover)
+        .when(known, (el) => el.child(div().h_full().rounded(2).bg(this.tone(t, w.used)).w(Math.max(2, (width * Math.min(100, value)) / 100)))))
+      .child(div().h(11).line_height(1.05).text_size(10).text_color(t.dim).child(at ? when(at, width) : ""));
   }
 
   mark(a, t) {
@@ -185,7 +188,7 @@ export default class AgentLimits extends View {
               : h_flex().w(lead).h(rowH).flex_none().justify_center()
                 .child(div().w(1).h_full().bg(t.border));
           const body = isTextOnly
-            ? h_flex().flex_1().min_w(0).h(rowH).items_center().tooltip(r.detail ?? r.text)
+            ? h_flex().flex_1().min_w(0).h(rowH).items_center().justify_center().tooltip(r.detail ?? r.text)
               .child(div().text_size(11).text_color(t.foreground).child(r.text))
             : h_flex().gap(8).items_center().children(
               r.windows.map((w, wi) => this.cell(w, now, t, `limit-${a.id}-r${ri}-${wi}`, show, r.windows.length === 1 ? singleWidth : width)),

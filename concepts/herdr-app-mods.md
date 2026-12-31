@@ -35,9 +35,10 @@ gone is dropped from its group once its machine's layout is readable again.
 
 One row per agent: its icon, name and every usage window the runtime reports (5h, 7d, a month, a
 spend cap), each a percent with a thin bar. The color follows usage: green, then the theme's
-working color from 70%, blocked color from 90%. Each window shows when it resets, in the
-system's date and time format (a time today, a weekday and time this week, a date later; read once
-from `Get-Culture` on Windows, `locale -k LC_TIME` elsewhere, because the mod engine has no `Intl`).
+working color from 70%, blocked color from 90%. Each bar has a centered reset line with the local weekday and time.
+It includes the numeric date at 86 pixels or wider and uses the system clock format at 110 pixels
+or wider. Narrower cells use a 24-hour clock. The mod reads regional settings once
+from `Get-Culture` on Windows, `locale -k LC_TIME` elsewhere, because the mod engine has no `Intl`.
 An agent that has limit resets to spend (Codex grants them) shows their count next to its name.
 Hover a window for used, left and the full reset time; hover the name for the data's age; click the header to refresh (it refreshes every 10 seconds).
 Claude's limits come with its API answers, so they change when a session makes a request and the

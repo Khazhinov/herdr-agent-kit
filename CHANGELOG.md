@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8 - 2026-12-31
+
+- Center Agent Limits values and show the reset weekday and time under each bar, including resets today and beyond six days. Keep the date in normal-width cells and in the tooltip.
+
 ## 0.1.7 - 2026-12-30
 
 - Leave restored shell tabs untouched. Use one verified replacement worker, check its project and runtime, and prefer the exact live folder for module spaces.
