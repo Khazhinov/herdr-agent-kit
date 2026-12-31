@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Install the kit's Herdr App mods: space-groups and agent-limits.
+"""Install the kit's Herdr App mods: space-groups, agent-favorites and agent-limits.
 
   herdr-app/install.py [--claude-statusline] [--dry-run] [--agents ID ...]
 
-1. Copies mods/space-groups and mods/agent-limits into the app home
+1. Copies the three mods into the app home
    (`HERDR_APP_HOME`, else ~/.config/herdr-app here, else the Windows
    profile's when this runs in WSL).
 2. Writes mods/agent-limits/source.json: how the app runs limits.py (on which
    herdr machine; found by this core's id in the app's machine list).
 3. Every layout of the person's own (not Herdr's main, terminals, win98) that
    has the shipped sidebar: the `spaces` block shows space-groups, and an
-   `agent-limits` block goes under the agents list. Only these two blocks are
+   `agent-limits` block goes under the agents list. The default agents block uses agent-favorites. Only these blocks are
    touched. When only Herdr's main is there, a copy `kit` is made from it.
 4. --claude-statusline: wraps the statusLine of ~/.claude/settings.json with
    `limits.py statusline -- <the old command>`; the visible line is unchanged.
@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parent.parent
-MODS = ("space-groups", "agent-limits")
+MODS = ("space-groups", "agent-limits", "agent-favorites")
 SHIPPED = {"main", "terminals", "win98"}
 sys.path.insert(0, str(KIT))
 import limits  # noqa: E402  (agents list for the block height)
@@ -77,9 +77,19 @@ def patch(layout, height):
     """Point the spaces block at space-groups; put agent-limits under the lists."""
     nodes = {n.get("id"): n for n in walk(layout)}
     spaces, lists = nodes.get("spaces"), nodes.get("sidebar-lists")
-    if not spaces or spaces.get("content", {}).get("mod") not in ("spaces", "space-groups") or not lists:
+    if not spaces or not lists:
         return False
-    spaces["content"] = {**spaces["content"], "mod": "space-groups"}
+    def default_part(block, part):
+        mod = block.get("mod")
+        return mod == part or (mod == "sheet-side" and block.get("props", {}).get("part") == part)
+
+    if default_part(spaces.get("content", {}), "spaces"):
+        spaces["content"] = {"mod": "space-groups"}
+    elif spaces.get("content", {}).get("mod") != "space-groups":
+        return False
+    agents = nodes.get("agents")
+    if agents and default_part(agents.get("content", {}), "agents"):
+        agents["content"] = {"mod": "agent-favorites"}
     parent = next(n for n in walk(layout) if lists in n.get("children", []))
     kids = [c for c in parent["children"] if c.get("id") != "agent-limits"]
     kids.insert(kids.index(lists) + 1, {"id": "agent-limits", "type": "block", "size": {"px": height},

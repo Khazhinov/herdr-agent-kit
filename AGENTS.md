@@ -77,12 +77,17 @@ Record new machine facts there, never in tracked files.
 
 ## Herdr App mods
 
-- `herdr-app/install.py` installs `space-groups` and `agent-limits` (`concepts/herdr-app-mods.md`).
+- `herdr-app/install.py` installs `space-groups`, `agent-favorites` and `agent-limits` (`concepts/herdr-app-mods.md`).
   Show the person the dry run first; `--claude-statusline` changes their global Claude settings
   and needs their agreement. After a mod change: `herdr-app check`, then a screenshot
   (`herdr-app shot`) of the running window. Never drive the person's pointer or keys.
 - `space-groups` is derived from Herdr's shipped `spaces` (Apache-2.0): keep the notice at its top;
   after an app update compare it with the new shipped `spaces` and carry fixes over.
+
+- Keep the Herdr attribution in `agent-favorites` and compare it to the shipped `agents` after an app update.
+- Keep Ovis integration and independent Chat fixes separate. For a new Ovis base check upstream
+  first, omit changes already released, test both patches separately and together, then test removal.
+  Do not send mod dependencies to the Ovis project.
 
 ## Change this repository
 

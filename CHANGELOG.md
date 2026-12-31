@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9 - 2026-12-31
+
+- Share favorite agents and folder paths across Herdr App and Ovis. Add separate, reversible source patches for the Ovis 0.5.19 sidebar and Agy/Codex Chat fixes, with installation guides in English and Russian.
+
 ## 0.1.8 - 2026-12-31
 
 - Center Agent Limits values and show the reset weekday and time under each bar, including resets today and beyond six days. Keep the date in normal-width cells and in the tooltip.

@@ -1,7 +1,7 @@
-# Herdr App mods: space groups and agent limits
+# Herdr App mods: space groups, favorites and agent limits
 
-Two panels for the Herdr App sidebar. They are ordinary Herdr App mods (gpui-kit JavaScript in
-`mods/<name>/` of the app home) and change nothing in herdr-core.
+Three mods for the Herdr App sidebar. They are ordinary Herdr App mods (gpui-kit JavaScript in
+`mods/<name>/` of the app home) and use the existing herdr-core API.
 
 ## 1. Space groups (`herdr-app/space-groups`)
 
@@ -102,13 +102,13 @@ python3 herdr-app/install.py --dry-run --agents codex
 python3 herdr-app/install.py --agents codex
 ```
 
-The installer copies both mods, writes `source.json`, and in each of the person's layouts that has
+The installer copies all three mods, writes `source.json`, and in each of the person's layouts that has
 the shipped sidebar points the `spaces` block at `space-groups` and adds an `agent-limits` block
 under the agents list. Herdr's own layouts are read-only; when only `main` exists it writes a copy
 `kit`. `--claude-statusline` wraps the global statusLine of `~/.claude/settings.json` once (backup:
 `settings.json.pre-agent-limits`). Rerun it after an app update or a change of `[limits] agents`.
 `--agents` sets the collector command and panel height for this installation. The registry's agent list still applies when the flag is omitted.
-Removal: point the block back at `spaces`, delete the `agent-limits` block and the two mod folders.
+Restore the original `spaces` and `agents` blocks from your layout backup, remove the `agent-limits` block and delete the three mod folders to uninstall. If the installer created a separate Kit layout, switch back to your original layout first.
 
 The GSD template's installer regenerates its `gsd-mission-control` layout from `main` and keeps
 blocks other installers changed or added to the sidebar, so both can be installed in either order.
@@ -131,3 +131,9 @@ record after closing the terminal. To disable recovery, remove the source line.
 New terminal IDs, agent sessions and other shells are outside its scope.
 
 Run `node tests/space-picker.mjs` and `bash tests/remember-cwd.sh` from the repository root.
+
+## Favorite agents
+
+Right-click an agent to add or remove a star. Click the star and count beside Sort to switch between favorites and the complete list. The line under an agent traces its folders. Hover for the full path. Pinning stays independent. A favorite belongs to a live terminal through its `kit.favorite` label, so deleting the terminal ends the favorite. This is shared host state, visible to other users of that core.
+
+The installer replaces the standard Agents block in personal layouts, including the newer `sheet-side` variant, and preserves custom agent panels. Back up your layout before installation. The derived `agents` and `spaces` mods retain the Herdr notices and [Apache license](../herdr-app/LICENSE.Apache-2.0). See [Ovis extensions](../ovis/README.md) for mobile access.

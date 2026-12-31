@@ -1,0 +1,711 @@
+diff --git a/apps/host/agents/agy/agy-store.property.test.ts b/apps/host/agents/agy/agy-store.property.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7b6f8174693cd5507198f41309993a99a41ccba2
+--- /dev/null
++++ b/apps/host/agents/agy/agy-store.property.test.ts
+@@ -0,0 +1,16 @@
++import { expect, test } from "bun:test";
++import { fc } from "../../../../packages/protocol/property.test-helpers.ts";
++import { agentProcesses } from "../../panes/transcript-paths.ts";
++import { isAgyProcessName } from "./agy-store.ts";
++
++test.skipIf(process.platform === "win32")("Chat recognizes a wrapper's agy.real for reading and sending, only by its exact name", () => {
++  fc.assert(fc.property(fc.stringMatching(/^[a-z0-9_-]{0,16}$/), (suffix) => {
++    const name = "agy.real" + suffix;
++    const owner = { name, argv: ["/opt/bin/" + name] };
++    expect(isAgyProcessName(name)).toBe(suffix === "");
++    expect(agentProcesses([owner], "agy")).toEqual(suffix === "" ? [owner] : []);
++    expect(agentProcesses([{ name, argv: ["sh", owner.argv[0]!] }], "agy")).toEqual([]);
++    expect(agentProcesses([{ name }], "agy")).toEqual([]);
++    expect(isAgyProcessName(name, "win32")).toBe(false);
++  }), { examples: [[""], ["-helper"]] });
++});
+diff --git a/apps/host/agents/agy/agy-store.test.ts b/apps/host/agents/agy/agy-store.test.ts
+index 0c398b8b3d6f433c7a70104f0a988c0904f69ffc..c0aee27c8bc1a8de563ec43bba92d236468f26d9 100644
+--- a/apps/host/agents/agy/agy-store.test.ts
++++ b/apps/host/agents/agy/agy-store.test.ts
+@@ -114,7 +114,6 @@ it.skipIf(process.platform === "win32")("answers a store only while the pane sti
+     expect(await resolveAgyStore(pane)).toMatchObject({ root, session, pid: agy.pid, path: transcript(session) });
+     expect(asked()).toBe(2);
+-    {
+-      // Report the foreground name Antigravity's package runs under (macOS and Linux) while the stand-in holds a real lock.
+-      const alias = names([agy.pid], ["agy"], "antigravity");
++    for (const [name, argv0] of [["antigravity", "agy"], ["agy.real", "agy.real"]] as const) {
++      const alias = names([agy.pid], [argv0], name);
+       answers(alias, alias);
+       expect(await resolveAgyStore(pane)).toMatchObject({ session, pid: agy.pid, path: transcript(session) });
+diff --git a/apps/host/agents/agy/agy-store.ts b/apps/host/agents/agy/agy-store.ts
+index 2b3fedddfe8216f916bb086444b0f3d6b84c66bd..7e20dc4eab6493d6cccb7581be76661a91b9ce4e 100644
+--- a/apps/host/agents/agy/agy-store.ts
++++ b/apps/host/agents/agy/agy-store.ts
+@@ -46,5 +46,6 @@ export function isAgyProcessName(name: unknown, platform = process.platform): bo
+   if (typeof name !== "string") return false;
+   if (platform === "win32") return /(?:^|[\\/])agy(?:\.exe)?$/i.test(name);
+-  return name === "agy" || name === "antigravity";
++  // A local launcher named agy can exec the original binary as agy.real.
++  return name === "agy" || name === "antigravity" || name === "agy.real";
+ }
+
+diff --git a/apps/host/agents/codex/codex-delivery.test.ts b/apps/host/agents/codex/codex-delivery.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..02fb4ca29626702e2fa613550a80caf2e23e359c
+--- /dev/null
++++ b/apps/host/agents/codex/codex-delivery.test.ts
+@@ -0,0 +1,30 @@
++import { expect, test } from "bun:test";
++import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
++import { join } from "node:path";
++import { tmpdir } from "node:os";
++import { captureCodexDelivery, CodexDeliveries } from "./codex-delivery.ts";
++
++test("terminal sends need one fresh exact item in the same process and never borrow an RPC receipt", async () => {
++  const dir = await mkdtemp(join(tmpdir(), "receipt-"));
++  try {
++    const file = join(dir, "session.jsonl");
++    const event = (text: string, id: string, thread = "here") => JSON.stringify({
++      type: "event_msg", timestamp: new Date().toISOString(), payload: {
++        type: "item_completed", thread_id: thread,
++        item: { type: "UserMessage", id, client_id: id, content: [{ type: "text", text }] },
++      },
++    }) + "\n";
++    await writeFile(file, JSON.stringify({ type: "session_meta", payload: { id: "here" } }) + "\n" + event("send", "old"));
++    const deliveries = new CodexDeliveries<string>();
++    const anchor = await captureCodexDelivery(file);
++    const add = (text: string, id: string | null = null) => deliveries.add("p", text, anchor, Date.now(), text, id);
++    add("send"); add("duplicate"); add("rpc", "request");
++    await appendFile(file, event("send", "1", "there") + event("send!", "2") + event("rpc", "3")
++      + event("duplicate", "4") + event("duplicate", "5"));
++    expect(await deliveries.reconcile("p", file)).toEqual([]);
++    await appendFile(file, event("send", "6") + event("rpc", "request"));
++    expect(await deliveries.reconcile("p", file, async () => false)).toEqual([]);
++    expect(await deliveries.reconcile("p", file, async () => true)).toEqual(["send", "rpc"]);
++    expect(await deliveries.reconcile("p", file)).toEqual([]);
++  } finally { await rm(dir, { recursive: true, force: true }); }
++});
+diff --git a/apps/host/agents/codex/codex-delivery.ts b/apps/host/agents/codex/codex-delivery.ts
+index a8fa51429317dcfb87ae5ac00a01758b6685f9f8..73280ab040988d6a64ad5374bf7ee8bcd00a4733 100644
+--- a/apps/host/agents/codex/codex-delivery.ts
++++ b/apps/host/agents/codex/codex-delivery.ts
+@@ -58,5 +58,5 @@ export async function captureCodexDelivery(path: string): Promise<CodexDeliveryA
+ }
+
+-type Attempt<T> = { pane: string; text: string; anchor: CodexDeliveryAnchor; at: number; value: T; clientId: string };
++type Attempt<T> = { pane: string; text: string; anchor: CodexDeliveryAnchor; at: number; value: T; clientId: string | null };
+ type NativeMessage = { clientId: string; start: number; at: number; text: string };
+ type UserEvent = {
+@@ -76,5 +76,6 @@ function nativeUserMessage(payload: UserEvent | null | undefined, session: strin
+  * Sends whose answer never came, each kept until the thread's own record shows its user message by the
+  * clientUserMessageId Ovis gave it: turn/steer (a Send now) and turn/start (a message to a Codex at rest) carry one.
+- * A TUI Enter has no such receipt.
++ * An opt-in terminal send lacks that ID. Match only a unique, newly completed user item in
++ * this process and thread, with the exact text and no competing send. Never match scrollback.
+  */
+ export class CodexDeliveries<T> {
+@@ -84,6 +85,6 @@ export class CodexDeliveries<T> {
+   }
+
+-  add(pane: string, text: string, anchor: CodexDeliveryAnchor | null, at: number, value: T, clientId: string): void {
+-    if (!anchor || !clientId || this.attempts.size >= MAX_ATTEMPTS) return;
++  add(pane: string, text: string, anchor: CodexDeliveryAnchor | null, at: number, value: T, clientId: string | null): void {
++    if (!anchor || clientId === "" || this.attempts.size >= MAX_ATTEMPTS) return;
+     this.attempts.add({ pane, text: textOf(text), anchor, at, value, clientId });
+   }
+@@ -126,4 +127,12 @@ export class CodexDeliveries<T> {
+       for (const anchor of anchors) if (anchor.tail !== await tailOf(fd, anchor.size)) { this.invalidate(pane); return []; }
+       const matching = attempts.filter((item) => {
++        if (item.clientId === null) {
++          const end = item.at + 120_000;
++          const candidates = records.filter((record) => record.start >= item.anchor.size && record.at >= item.at
++            && record.at <= end && record.text === item.text);
++          if (Date.now() > end || candidates.length > 1) this.attempts.delete(item);
++          return candidates.length === 1 && !attempts.some((other) => other !== item &&
++            (other.text === item.text || other.clientId === candidates[0]!.clientId));
++        }
+         const same = records.filter((record) => record.clientId === item.clientId && record.start >= item.anchor.size && record.at >= item.at);
+         return same.length === 1 && same[0]!.text === item.text;
+diff --git a/apps/host/agents/codex/codex-steering.property.test.ts b/apps/host/agents/codex/codex-steering.property.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..12287de8d06eb0684babcb181d2730811484bb3b
+--- /dev/null
++++ b/apps/host/agents/codex/codex-steering.property.test.ts
+@@ -0,0 +1,27 @@
++import { expect, test } from "bun:test";
++import { fc } from "../../../../packages/protocol/property.test-helpers.ts";
++import { interruptCodexSteering } from "./codex-steering.ts";
++
++test("Send now can leave a follow-up in Codex's steering buffer without ending the turn", async () => {
++  const key = "OVIS_CODEX_SEND_NOW_INTERRUPT";
++  const previous = process.env[key];
++  try {
++    process.env[key] = "0";
++    await fc.assert(fc.asyncProperty(fc.stringMatching(/^[a-zA-Z0-9]{1,24}$/), async (text) => {
++      const working = "• Working (2s • esc to interrupt)\n";
++      const panel = "• Messages to be submitted after next tool call (press esc to interrupt and send immediately)\n";
++      const submitted = { agent: "codex", working: true, screen: working + "› " + text };
++      const events: string[] = [];
++      const outcome = await interruptCodexSteering(true, text, submitted, {
++        read: async () => ({ ...submitted, screen: working + panel + "  ↳ " + text + "\n› Ask Codex to do anything\n  gpt-6.1 default · /work\n" }),
++        restarting: () => { events.push("restart"); },
++        press: async (name) => { events.push(name); },
++      });
++      expect(events).toEqual([]);
++      expect(outcome).toBe("unconfirmed");
++    }), { examples: [["continue"]] });
++  } finally {
++    if (previous === undefined) delete process.env[key];
++    else process.env[key] = previous;
++  }
++});
+diff --git a/apps/host/agents/codex/codex-steering.ts b/apps/host/agents/codex/codex-steering.ts
+index c5b10b6fdfe222998ee56343c3cfbb2b4ab7b581..5544143a2e56d6d3dd2e65075471f833ee4ee5bc 100644
+--- a/apps/host/agents/codex/codex-steering.ts
++++ b/apps/host/agents/codex/codex-steering.ts
+@@ -158,4 +158,7 @@ export async function interruptCodexSteering(explicit: boolean, text: string, su
+         }
+       }
++      // Enter already put the message in Codex's buffer. Leave it there for the next tool
++      // boundary if requested. Seeing the buffer still does not prove delivery.
++      if (agent === "codex" && process.env["OVIS_CODEX_SEND_NOW_INTERRUPT"] === "0") return "unconfirmed";
+       if (steer.restart) io.restarting();
+       // the RPC's connect is awaited: by the time herdr is written to, the deadline may have passed
+diff --git a/apps/host/core/pending-dispatch.ts b/apps/host/core/pending-dispatch.ts
+index 3ad75d8ac2cffe62eb0d7f98722bed8dd6e4c0fa..edd720642e65154e7a14a6c7a911c9826b289243 100644
+--- a/apps/host/core/pending-dispatch.ts
++++ b/apps/host/core/pending-dispatch.ts
+@@ -30,5 +30,5 @@ import type { PiReceiptCapacity, PiDeliveryAnchor, PiReceiptReservation } from "
+ import type { CodexDeliveries, CodexDeliveryAnchor } from "../agents/codex/codex-delivery.ts";
+ import { WINDOWS_CTRL_ENTER } from "../../../packages/protocol/herdr-input.ts";
+-import { agySteeringPending, interruptCodexSteering } from "../agents/codex/codex-steering.ts";
++import { agySteeringPending, codexSteeringPending, interruptCodexSteering } from "../agents/codex/codex-steering.ts";
+ import { agyDeliveryAccepted, agyLogStillAtProbe, captureAgyDelivery, checkAgyDeliveryStart, type AgyDeliveryAnchor } from "../agents/agy/agy-delivery.ts";
+ import { agyVisit } from "../agents/agy/agy-store.ts";
+@@ -433,5 +433,8 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
+       const agyTracked = interruptWorkingCodex && beforeEnter.identity.agent === "agy" && beforeEnter.working;
+       const agyAnchor = agyTracked ? await captureAgyDelivery(beforeEnter.pane) : null;
+-      if (piAnchor !== undefined || agyTracked) {
++      const trackCodex = interruptWorkingCodex && nativeItem && beforeEnter.identity.agent === "codex"
++        && beforeEnter.working && process.env["OVIS_CODEX_SEND_NOW_INTERRUPT"] === "0";
++      const codexAnchor = trackCodex ? await prepareCodexReceipt(paneId, beforeEnter.identity) : null;
++      if (piAnchor !== undefined || agyTracked || trackCodex) {
+         enterMark = pending.mark(paneId);
+         beforeEnter = await pendingContext(owner, paneId, lease, identity, true, agentOnly).catch(enterRefused);
+@@ -485,4 +488,9 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
+           throw error;
+         });
++      if (codexAnchor && nativeItem && working && !codexSteeringPending(beforeEnter.screen, closeMention(sent), true)) {
++        codexTyped.add(paneId, closeMention(sent), codexAnchor, sentAt, { identity: beforeEnter.identity, item: nativeItem }, null);
++        watch?.cancel();
++        return { ok: false, code: "codex_transcript_pending", message: "Waiting for Codex to record this message.", keepTurnGate: true };
++      }
+       // the screen after its Enter says whether Grok queued the message, also from a Grok read at rest: another client
+       // can start a turn before the Enter, and in minimal mode herdr does not tell a running turn. Compared with the
+diff --git a/apps/host/core/pending-turn-gate.test.ts b/apps/host/core/pending-turn-gate.test.ts
+index d7826a08d198a6caa86cbb65e8a135452b88134e..d62525f51f254e122dc3ac4126b344eb92fc4fc1 100644
+--- a/apps/host/core/pending-turn-gate.test.ts
++++ b/apps/host/core/pending-turn-gate.test.ts
+@@ -386,4 +386,27 @@ describe("the queue's turn gate (#4118)", () => {
+   });
+
++  it("Send now with interrupts off preserves an earlier native follow-up and the next Ovis item", async () => {
++    const key = "OVIS_CODEX_SEND_NOW_INTERRUPT";
++    const previous = process.env[key];
++    try {
++      process.env[key] = "0";
++      const d = pane();
++      d.event("working");
++      d.now.screen = steeringPanel("first");
++      await d.queue("second");
++      await d.queue("third");
++      d.on.keys = (keys) => {
++        if (keys.includes("Enter")) d.now.screen = steeringPanel("first\n  ↳ second");
++      };
++      await d.sendNow("second");
++      await d.settled();
++      expect(d.typed).toEqual(["paste:second", "Enter"]);
++      expect(d.rows()).toEqual(["second uncertain", "third queued"]);
++    } finally {
++      if (previous === undefined) delete process.env[key];
++      else process.env[key] = previous;
++    }
++  });
++
+   it("C: a second Send now during a Codex restart keeps waiting for the restarted turn to start", async () => {
+     const d = pane();
+diff --git a/apps/host/dialogs/agy-question.test.ts b/apps/host/dialogs/agy-question.test.ts
+index 33da5698ee61aaa8d3bfc89a5ab787bfddaaf128..50beaa3be2871853f17979f706e3ebf71b6bb8fe 100644
+--- a/apps/host/dialogs/agy-question.test.ts
++++ b/apps/host/dialogs/agy-question.test.ts
+@@ -147,2 +147,23 @@ test("refuses ticks with typed text for a card whose own steps cannot take both"
+   expect(() => answerKeys(publicPrompt(parsed), { option_indices: [0], custom_text: "C" })).toThrow("This prompt does not take ticks and typed text together.");
+ });
++
++test("Russian questions with a wrapped hint and current Neon and Opus status rows", () => {
++  const multiple = readFileSync(new URL("../fixtures/agy-1.5.6-ask-multi.txt", import.meta.url), "utf8");
++  for (const multi of [false, true]) {
++    const question = (multi ? multiple : screen).trimEnd().split("\n").slice(0, -1).join("\n")
++      .replace(/Question 1\/1: .*/, "Question 1/1: Что обновляем?")
++      .replace(/\(Recommended\) .*/, "(Recommended) Сервер")
++      .replace(/  2\. .*/, multi ? "  2. [ ] Клиент" : "  2. Клиент");
++    for (const model of ["auto · Gemini Neon · high", "auto · Gemini Neon · high · 1 task(s) · /tasks", "Claude Opus 5.5 · high", "auto · Claude Opus 5.5 · high"]) {
++      for (const wrap of [false, true]) {
++        const text = (wrap ? question.replace(" · enter", " ·\n  enter") : question) + "\nesc to cancel    " + model + "\n";
++        const card = parseInteractivePrompt("agy", text)!;
++        expect(card.question).toBe("Что обновляем?");
++        expect(card.options[1]?.label).toBe("Клиент");
++        const keys = answerKeys(card, multi ? { option_indices: [0, 1] } : { option_index: 1 });
++        expect(keys).toEqual((multi ? ["space", "down", "space", "enter"] : ["down", "enter"]).map((key) => ({ keys: [key] })));
++        expect(parseInteractivePrompt("agy", text + "user@host:~$ echo pending\n")).toBeNull();
++      }
++    }
++  }
++});
+diff --git a/apps/host/panes/pending-input-receipts.contract.test.ts b/apps/host/panes/pending-input-receipts.contract.test.ts
+index a1e3a5b46352ebad3083a09f4218bf82708644de..d69febe03f7bb3274e9ffccc67e3268250e7e5b1 100644
+--- a/apps/host/panes/pending-input-receipts.contract.test.ts
++++ b/apps/host/panes/pending-input-receipts.contract.test.ts
+@@ -1105,4 +1105,34 @@ describe("connection-owned pending input", () => {
+   }, 30_000);
+
++  it("non-interrupting terminal Send now waits for a fresh completed Codex user item", async () => {
++    const key = "OVIS_CODEX_SEND_NOW_INTERRUPT";
++    const previous = process.env[key];
++    try {
++      process.env[key] = "0";
++      const transcript = join(root, "codex-terminal-receipt.jsonl");
++      const event = (text: string, id: string) => JSON.stringify({ type: "event_msg", timestamp: new Date().toISOString(),
++        payload: { type: "item_completed", thread_id: "terminal-session", turn_id: "active-turn",
++          item: { type: "UserMessage", id, client_id: id, content: [{ type: "text", text }] } } }) + "\n";
++      const text = "check a later receipt";
++      writeFileSync(transcript, JSON.stringify({ type: "session_meta", timestamp: new Date().toISOString(),
++        payload: { id: "terminal-session", cwd: root } }) + "\n" + event(text, "old"));
++      const f = await setup("codex-terminal-receipt", "codex", "• Working (2s • esc to interrupt)\n› Ask Codex to do anything\n");
++      fakeCodexTranscripts.set(f.pane, transcript);
++      f.socket.send({ type: "conversation-watch", pane_id: f.pane, enabled: true });
++      await f.socket.wait((frame) => frame.type === "conversation-changed" && frame.pane_id === f.pane && !frame.signature.startsWith("unavailable:"));
++      const row = await f.queue(1, text);
++      f.socket.send({ type: "pending-action", id: 10, pane_id: f.pane, pending_id: row.id, action: "steer" });
++      expect(await f.socket.action(10)).toMatchObject({ ok: false, code: "codex_transcript_pending" });
++      appendFileSync(transcript, event(text + "!", "other"));
++      f.socket.send({ type: "pending-action", id: 11, pane_id: f.pane, pending_id: row.id, action: "steer" });
++      expect(await f.socket.action(11)).toMatchObject({ ok: false, code: "pending_uncertain" });
++      appendFileSync(transcript, event(text, "new"));
++      await f.removed(row.id, "consumed");
++      expect(f.bytes()).toBe(paste(text) + "\r");
++    } finally {
++      if (previous === undefined) delete process.env[key]; else process.env[key] = previous;
++    }
++  }, 30_000);
++
+   it("keeps terminal Codex Send now uncertain after a matching panel without a receipt (#4769)", async () => {
+     const f = await setup("codex-send-now-panel", "codex"); const message = await f.queue(1, "send this now");
+diff --git a/apps/host/panes/transcript-paths.ts b/apps/host/panes/transcript-paths.ts
+index cffa176d02b007e41b00a0b588505a67c1472a91..da6557c1f3245a52d5b051b83720e66b11195d3a 100644
+--- a/apps/host/panes/transcript-paths.ts
++++ b/apps/host/panes/transcript-paths.ts
+@@ -30,5 +30,5 @@ import { defaultDevinDbPath } from "../agents/devin/devin.ts";
+ import { resolveGrokSession } from "../agents/grok/grok-store.ts";
+ import { AgyUnavailable, agyCatalogOffThread } from "../agents/agy/agy.ts";
+-import { resolveAgyStore, sameAgyStore, type AgyStore } from "../agents/agy/agy-store.ts";
++import { resolveAgyStore, isAgyProcessName, sameAgyStore, type AgyStore } from "../agents/agy/agy-store.ts";
+ import { MuseLogUnreadable, resolveMuseSession } from "../agents/muse/muse-store.ts";
+ import { programName } from "../../../packages/hc/agent-identity.ts";
+@@ -92,5 +92,10 @@ const NPM_ENTRIES: Partial<Record<string, RegExp>> = {
+
+ export function agentProcesses<T extends { argv?: readonly string[] | null; argv0?: string | null; name?: string | null }>(processes: readonly T[], agent: string): T[] {
+-  const native = processes.filter((entry) => programName(entry.argv?.[0] ?? entry.argv0 ?? entry.name ?? "") === agent);
++  const native = processes.filter((entry) => {
++    const word = entry.argv?.[0] ?? entry.argv0;
++    if (programName(word ?? entry.name ?? "") === agent) return true;
++    // An alias must also be the executable, never a shell argument or just a process title.
++    return agent === "agy" && process.platform !== "win32" && isAgyProcessName(entry.name) && word != null && basename(word) === entry.name;
++  });
+   const interpreted = processes.filter((entry) => {
+     const argv = entry.argv ?? [];
+diff --git a/apps/web/src/components/CodexFollowUp.test.tsx b/apps/web/src/components/CodexFollowUp.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..708f4483431ee647a0f59f6ba97e8d051f5ce96a
+--- /dev/null
++++ b/apps/web/src/components/CodexFollowUp.test.tsx
+@@ -0,0 +1,27 @@
++import * as settingsModule from "../lib/settings.ts";
++import { DEFAULT_SETTINGS } from "../lib/settings-model.ts";
++import { expect, spyOn, test } from "bun:test";
++import { act } from "react";
++import { openPage } from "../lib/page.fixture.ts";
++import type { FollowUp } from "../lib/codexFollowUp.ts";
++import { CodexFollowUp } from "./CodexFollowUp.tsx";
++
++test("one tap waits for work, recalls the native entry once, and submits only the verified draft", async () => {
++  const page = openPage("https://ovis.test/");
++  const settings = spyOn(settingsModule, "useSettings").mockReturnValue(
++    { settings: DEFAULT_SETTINGS, resolvedLanguage: "en" } as ReturnType<typeof settingsModule.useSettings>);
++  try {
++    const keys: string[] = [];
++    let item: FollowUp = { state: "compact", text: "next" };
++    await page.render(<CodexFollowUp read={() => item} press={({ key, modifiers }) => {
++      keys.push((modifiers?.shift ? "shift+" : "") + key);
++      item = { ...item, state: "draft" };
++    }} />);
++    await act(async () => page.one("button").click());
++    expect(keys).toEqual([]);
++    item = { ...item, state: "queued" };
++    await act(async () => { await Bun.sleep(300); });
++    expect(keys).toEqual(["shift+ArrowLeft", "Enter"]);
++    expect(page.container.querySelector("button")).toBeNull();
++  } finally { settings.mockRestore(); await page.close(); }
++});
+diff --git a/apps/web/src/components/CodexFollowUp.tsx b/apps/web/src/components/CodexFollowUp.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..f9d68e03d78bd623badaeb7cdc1e35ecc9f36742
+--- /dev/null
++++ b/apps/web/src/components/CodexFollowUp.tsx
+@@ -0,0 +1,64 @@
++import { ArrowUp, X } from "lucide-react";
++import { PENDING_SEND_CLASS } from "./chatClasses.ts";
++import { useLayoutEffect, useRef, useState } from "react";
++import { followUpKey, type FollowUp } from "../lib/codexFollowUp.ts";
++import { useT } from "../lib/i18n.ts";
++import type { KeyBarKeyItem } from "../lib/keyBar.ts";
++
++export function CodexFollowUp({ read, press }: { read: () => FollowUp | null; press: (item: KeyBarKeyItem) => void }) {
++  const t = useT();
++  const [offer, setOffer] = useState<FollowUp | null>(null);
++  const [waiting, setWaiting] = useState(false);
++  const request = useRef<{ item: FollowUp; deadline: number; recalled: boolean } | null>(null);
++  const cancel = () => { request.current = null; setWaiting(false); };
++
++  useLayoutEffect(() => {
++    const update = () => {
++      const current = document.hidden ? null : read();
++      const pending = request.current;
++      if (pending) {
++        if (!current || Date.now() >= pending.deadline || current.text !== pending.item.text) {
++          cancel();
++        } else {
++          const key = followUpKey(pending.item, current, pending.recalled);
++          if (key === "ArrowLeft") {
++            pending.recalled = true;
++            pending.deadline = Date.now() + 2000;
++            press({ type: "key", key, modifiers: { shift: true, alt: false, ctrl: false } });
++          } else if (key === "Enter") {
++            cancel();
++            setOffer(null);
++            press({ type: "key", key, modifiers: { shift: false, alt: false, ctrl: false } });
++          }
++          return;
++        }
++      }
++      const next = current?.state === "draft" ? null : current;
++      setOffer((old) => old?.text === next?.text && old?.state === next?.state ? old : next);
++    };
++    update();
++    const timer = setInterval(update, waiting ? 80 : 400);
++    document.addEventListener("visibilitychange", cancel);
++    document.addEventListener("keydown", cancel);
++    window.addEventListener("blur", cancel);
++    return () => {
++      clearInterval(timer);
++      document.removeEventListener("visibilitychange", cancel);
++      document.removeEventListener("keydown", cancel);
++      window.removeEventListener("blur", cancel);
++    };
++  }, [read, press, waiting]);
++
++  if (!offer) return null;
++  return <button type="button" className={`codex-follow-up ${PENDING_SEND_CLASS}`}
++    onClick={() => {
++      if (request.current) { cancel(); return; }
++      const current = read();
++      if (!current || current.state === "draft" || current.text !== offer.text) return;
++      request.current = { item: current, recalled: false, deadline: Date.now() + 120000 };
++      setWaiting(true);
++    }}>
++    {waiting ? <X aria-hidden="true" /> : <ArrowUp aria-hidden="true" />}
++    <span>{waiting ? t("Cancel") : t("Send now")}{offer.state === "compact" && " · after compaction"}</span>
++  </button>;
++}
+diff --git a/apps/web/src/components/PaneTerminal.tsx b/apps/web/src/components/PaneTerminal.tsx
+index 8862e8085b0c440568543dba4cf62d942031605d..f4175bbc3c381d2d250d08677623f1959bace00f 100644
+--- a/apps/web/src/components/PaneTerminal.tsx
++++ b/apps/web/src/components/PaneTerminal.tsx
+@@ -1,2 +1,5 @@
++import { currentWaitingSends, waitingKey } from "../lib/sentWaiting.ts";
++import { CodexFollowUp } from "./CodexFollowUp.tsx";
++import { codexFollowUp } from "../lib/codexFollowUp.ts";
+ import { isAgentAtRest } from "../../../../packages/protocol/agent-status.ts";
+ import { Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+@@ -941,4 +944,17 @@ export function PaneTerminal({
+     onCancel={() => { if (socketRef.current?.connected) { cancelTouchRef.current(); if (socketRef.current.sendInput(paneId, "\u0003")) { termRef.current?.scrollToBottom(); followCursorRef.current(); } } }}
+   /> : null;
++  const readFollowUp = useCallback(() => {
++    const term = termRef.current;
++    const gate = frameGateRef.current;
++    if (!term || agentRef.current !== "codex" || !gate.current || gate.reflowing || composingRef.current ||
++        compositionCommitPendingRef.current || lineComposingRef.current || heldRef.current || secretRef.current) return null;
++    if (paneId === null) return null;
++    const sent = currentWaitingSends(waitingKey(machineId, paneId)).map((m) => m.text);
++    for (const message of pending) if (message.state === "uncertain") sent.push(message.text);
++    return codexFollowUp(frameRows(term), term.rows, sent);
++  }, [machineId, paneId, pending]);
++  const followUp = canPaste && outputReady && paneId !== null && agent === "codex" && agentStatus === "working" &&
++    !heldByOpenQueue && !answering && !peek && (chatView || !directTyping) &&
++    <CodexFollowUp key={paneId} read={readFollowUp} press={pressKey} />;
+   const lineSlot = presented && paneId !== null && !viewOnly && !ended && !reading && inputLine;
+   const [inputSlot, setInputSlot] = useState<HTMLDivElement | null>(null);
+@@ -1090,4 +1106,5 @@ export function PaneTerminal({
+         )}
+       </div>
++      {chatView && followUp}
+       {/* the queue is the composer's, so it shows under the chat lens only: there alone is an open
+           Codex question known (heldByOpenQueue), and Send now must not type into one */}
+@@ -1162,5 +1179,5 @@ export function PaneTerminal({
+           keeps it mounted: a remount would drop what was typed and a send still on its way */}
+       {((!chatView && lineSlot) || secretInput) && <div ref={setInputSlot} className={`terminal-input-slot${!chatView && lineSlot ? "" : " is-empty"}${lineLast && lineAtScreenBottom ? " is-at-screen-bottom" : ""}`}>
+-        {secretInput ?? (!chatView && lineSlot && !secretActive && <TerminalInput key={paneId} ref={lineRef} active={active} owner={paneStorageId(machineId, paneId)} onComposing={setLineComposing} secretUp={secretUp} connected={connected && !held} onSend={sendLine} onEnter={pressEnter} onInsert={insertLine} pasteTarget={pasteTarget} onPasting={setLinePasting} onDictating={setDictating} uploadFile={uploadImage} attach={settings.terminalAttachButton} onFocus={reassertGrid} keyboardHeld={keyboardHeld}
++        {secretInput ?? (!chatView && lineSlot && !secretActive && <TerminalInput followUp={followUp} key={paneId} ref={lineRef} active={active} owner={paneStorageId(machineId, paneId)} onComposing={setLineComposing} secretUp={secretUp} connected={connected && !held} onSend={sendLine} onEnter={pressEnter} onInsert={insertLine} pasteTarget={pasteTarget} onPasting={setLinePasting} onDictating={setDictating} uploadFile={uploadImage} attach={settings.terminalAttachButton} onFocus={reassertGrid} keyboardHeld={keyboardHeld}
+           {...(foldKeys ? { keyControls: <LineKeysButton open={keysOpen} onToggle={() => setKeysOpen((open) => !open)} /> } : {})} />)}
+       </div>}
+diff --git a/apps/web/src/components/PendingMessages.tsx b/apps/web/src/components/PendingMessages.tsx
+index d05147a0dd1d3a742cf72090112b7a791439e1d9..8c9b7dbd98587e25a5e542fb375a33cccc410872 100644
+--- a/apps/web/src/components/PendingMessages.tsx
++++ b/apps/web/src/components/PendingMessages.tsx
+@@ -5,12 +5,9 @@ import { copyText } from "../lib/clipboard.ts";
+ import { grokQueueNote, openCodeRefusalNote, submitNote } from "../lib/compose.ts";
+ import { useT, type Vars } from "../lib/i18n.ts";
+-import { CHAT_BUBBLE_BASE_CLS } from "./chatClasses.ts";
++import { CHAT_BUBBLE_BASE_CLS, PENDING_SEND_CLASS } from "./chatClasses.ts";
+
+ const PENDING_NOTE_CLASS = "pending-message-note m-0 text-text-dim text-meta [overflow-wrap:anywhere]";
+ const PENDING_ACTION_CLASS =
+   "icon-button pending-message-action text-text-dim [@media(max-width:480px)]:min-w-[var(--touch-target)] [@media(max-width:480px)]:min-h-[var(--touch-target)]";
+-const PENDING_SEND_CLASS =
+-  "icon-button pending-message-action pending-message-send inline-flex items-center justify-center gap-[var(--space-1)] w-auto px-[var(--space-2)] py-0 text-text text-xs [@media(max-width:480px)]:min-w-[var(--touch-target)] [@media(max-width:480px)]:min-h-[var(--touch-target)] [@media(pointer:coarse)]:min-w-[var(--touch-target)] [@media(pointer:coarse)]:min-h-[var(--touch-target)]";
+-
+ interface Props {
+   messages: PendingMessageView[];
+@@ -45,4 +42,5 @@ export function pendingStatus(message: Pick<PendingMessageView, "state" | "error
+   if (message.state === "uncertain") {
+     if (message.error?.code === "pasted_not_sent") return submitNote(message.error.code, message.error.message);
++    if (message.error?.code === "codex_transcript_pending") return t("Sent · waiting for the agent's next turn");
+     if (message.error?.code === "agy_send_now_queued") return t("Not confirmed as sent now · if Agy queued it, it sends when Agy is ready");
+     return (message.error ? openCodeRefusalNote(message.error.code, message.error.message, t) ?? grokQueueNote(message.error.code, message.error.message, t) : null)
+diff --git a/apps/web/src/components/TerminalInput.css b/apps/web/src/components/TerminalInput.css
+index 34b96b7b8cf5c164b6cae2db9ae18cb9e78272b8..9cc2a194ad762c96e668380f2825c62df29a5143 100644
+--- a/apps/web/src/components/TerminalInput.css
++++ b/apps/web/src/components/TerminalInput.css
+@@ -229,2 +229,18 @@
+   color: var(--text-dim);
+ }
++
++.terminal-input > .codex-follow-up {
++  grid-area: 1 / 1;
++  justify-self: start;
++  z-index: 1;
++  max-width: 100%;
++  background: var(--bg-panel);
++  cursor: pointer;
++}
++.terminal-input > .codex-follow-up + .terminal-input-label { opacity: 0; }
++
++.terminal-stack > .codex-follow-up {
++  align-self: flex-end;
++  flex: none;
++  margin-inline-end: var(--space-3);
++}
+diff --git a/apps/web/src/components/TerminalInput.tsx b/apps/web/src/components/TerminalInput.tsx
+index 8ee6de440c93db0740a16310199125177f1fe001..b73b748b3e6e78e2e3432275eb93518a521e1852 100644
+--- a/apps/web/src/components/TerminalInput.tsx
++++ b/apps/web/src/components/TerminalInput.tsx
+@@ -33,4 +33,5 @@ export interface TerminalInputProps {
+   keyboardHeld?: boolean;
+   keyControls?: ReactNode;
++  followUp?: ReactNode;
+   ref?: Ref<TerminalInputHandle>;
+ }
+@@ -59,5 +60,5 @@ interface SendAttempt {
+  * off, as in the composer: they would swap a flag, path or branch name for a dictionary word.
+  */
+-export function TerminalInput({ owner, active = true, connected, onSend, onEnter, onInsert, pasteTarget, onPasting, onDictating, uploadFile, attach = false, onComposing, secretUp, onFocus, keyboardHeld = false, keyControls, ref }: TerminalInputProps) {
++export function TerminalInput({ owner, active = true, connected, onSend, onEnter, onInsert, pasteTarget, onPasting, onDictating, uploadFile, attach = false, onComposing, secretUp, onFocus, keyboardHeld = false, keyControls, followUp, ref }: TerminalInputProps) {
+   const t = useT();
+   const text = useSyncExternalStore(subscribeTerminalDraft, () => readTerminalDraft(owner));
+@@ -444,4 +445,5 @@ export function TerminalInput({ owner, active = true, connected, onSend, onEnter
+   return (
+     <div className={`terminal-input${dictation.shown ? " has-voice" : ""}${keyControls ? " has-key-controls" : ""}`}>
++      {!text && followUp}
+       <label className="terminal-input-label" htmlFor={fieldId}>{t("Input line")}</label>
+       <textarea
+diff --git a/apps/web/src/components/chatClasses.ts b/apps/web/src/components/chatClasses.ts
+index 131ce2b79fe5d80ab53917496d3211983eed280c..0d71862de780b49f4c202363ee1d6c95f9a67918 100644
+--- a/apps/web/src/components/chatClasses.ts
++++ b/apps/web/src/components/chatClasses.ts
+@@ -134,2 +134,5 @@ const WORK_CARET_COMMON_CLS =
+ export const WORK_BLOCK_CARET_CLS = `${WORK_CARET_COMMON_CLS} opacity-50`;
+ export const WORK_ROW_CARET_CLS = `${WORK_CARET_COMMON_CLS} ml-auto opacity-35`;
++
++export const PENDING_SEND_CLASS =
++  "icon-button pending-message-action pending-message-send inline-flex items-center justify-center gap-[var(--space-1)] w-auto px-[var(--space-2)] py-0 text-text text-xs [@media(max-width:480px)]:min-w-[var(--touch-target)] [@media(max-width:480px)]:min-h-[var(--touch-target)] [@media(pointer:coarse)]:min-w-[var(--touch-target)] [@media(pointer:coarse)]:min-h-[var(--touch-target)]";
+diff --git a/apps/web/src/lib/codexFollowUp.property.test.ts b/apps/web/src/lib/codexFollowUp.property.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d5d5fe56e53c77c8793db006573ee2d9592be5e3
+--- /dev/null
++++ b/apps/web/src/lib/codexFollowUp.property.test.ts
+@@ -0,0 +1,51 @@
++import { expect, test } from "bun:test";
++import { fc } from "../../../../packages/protocol/property.test-helpers.ts";
++import { codexFollowUp, followUpKey } from "./codexFollowUp.ts";
++import type { ScreenRows } from "./terminalScreen.ts";
++
++const working = "• Working (2s • esc to interrupt)";
++const compact = "• Compacting context (37s • esc to interrupt)\n  └ Making room to continue.";
++const empty = "Ask Codex to do anything";
++const panel = (text: string) => "• Queued follow-up inputs\n  ↳ " + text + "\n    shift+← edit last queued message";
++
++function screen(status: string, draft = empty, sent: string[] = []) {
++  const lines = [...status.split("\n"), "", ...("› " + draft).split("\n"), "", "  GPT-6.3 Astra high · /project", "← for agents"];
++  const buffer = {
++    viewportY: 0, baseY: 0, cursorY: lines.length - 4, cursorX: draft === empty ? 2 : 2 + draft.length,
++    getLine: (y: number) => ({ translateToString: () => lines[y] ?? "" }),
++  } as unknown as ScreenRows;
++  return codexFollowUp(buffer, lines.length, sent);
++}
++
++test("only the recalled message can be submitted and compaction cannot be interrupted", () => {
++  fc.assert(fc.property(fc.stringMatching(/^[a-zA-Z0-9]{1,24}$/), (text) => {
++    const requested = screen(compact + "\n" + panel(text))!;
++    expect(requested).toEqual({ state: "compact", text });
++    expect(followUpKey(requested, requested, false)).toBeNull();
++    const ready = screen(working + "\n" + panel(text));
++    expect(followUpKey(requested, ready, false)).toBe("ArrowLeft");
++    expect(followUpKey(requested, ready, true)).toBeNull();
++    expect(followUpKey(requested, screen(working, text), true)).toBe("Enter");
++    expect(followUpKey(requested, screen(working, text + " changed"), true)).toBeNull();
++    expect(followUpKey(requested, screen(working + "\n" + panel(text + " changed")), false)).toBeNull();
++    expect(screen(working + "\n" + panel(text), "draft")).toBeNull();
++    expect(screen(working + "\n" + panel("first\n  ↳ " + text))).toBeNull();
++    expect(screen(working + "\n" + panel(text + "\n    …"))).toBeNull();
++  }), { examples: [["Уточнить задачу"]] });
++  expect(screen(working + "\n• Queued follow-up inputs\n  ? 1 question\n    alt+↑ to answer")).toBeNull();
++});
++
++test("wrapped queue under a clipped review status needs the original and the full recalled draft", () => {
++  const review = "• Reviewing approval request (2m 38s • esc to interrup…\n  └ /bin/bash -lc 'echo hello'…";
++  const preview = "Проверь доставку сообщения\n    при повторном открытии\n    …";
++  const full = "Проверь доставку сообщения при повторном открытии приложения";
++  const live = review + "\n" + panel(preview);
++  const item = screen(live, empty, [full])!;
++  expect(item).toEqual({ state: "queued", text: full });
++  expect(screen(live)).toBeNull();
++  expect(screen(live, empty, [full, full + "!"])).toBeNull();
++  expect(screen(live + "\n  1. Allow")).toBeNull();
++  expect(screen(working + "\n" + panel("hello\n    world"))?.text).toBe("hello world");
++  expect(followUpKey(item, screen(review, full.replace(" при", "\n  при")), true)).toBe("Enter");
++  expect(followUpKey(item, screen(review, full + "!"), true)).toBeNull();
++});
+diff --git a/apps/web/src/lib/codexFollowUp.ts b/apps/web/src/lib/codexFollowUp.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1fbac9c4b493cdb976272c2b13a97c733823ab7f
+--- /dev/null
++++ b/apps/web/src/lib/codexFollowUp.ts
+@@ -0,0 +1,58 @@
++import type { ScreenRows } from "./terminalScreen.ts";
++
++export type FollowUp = { state: "compact" | "queued" | "draft"; text: string };
++
++const words = (text: string) => text.trim().replace(/\s+/gu, " ");
++
++// Only the live panel between a busy indicator and an empty composer authorizes
++// recall. A clipped preview needs a unique original from this pane as well.
++export function codexFollowUp(screen: ScreenRows, rows: number, sent: readonly string[] = []): FollowUp | null {
++  const { baseY, cursorX, cursorY } = screen;
++  if (screen.viewportY !== baseY || cursorY < 1 || rows - cursorY > 8) return null;
++  const raw = (y: number) => screen.getLine(baseY + y)?.translateToString(true) ?? "";
++  const line = (y: number) => raw(y).trim();
++  if (!/^\S+(?:\s+\S+){0,3}\s+(?:default|minimal|none|low|medium|high|xhigh|max|ultra)(?: fast)?\s*·/i.test(
++    line(cursorY + 1) || line(cursorY + 2))) return null;
++  let start = cursorY;
++  while (start > 0 && /^  \S/.test(raw(start))) start--;
++  const prompt = /^[›»] (.+)$/.exec(line(start));
++  if (!prompt) return null;
++  const above: string[] = [];
++  for (let y = start - 1; y >= Math.max(0, start - 14); y--) {
++    const row = line(y);
++    if (!row) continue;
++    const status = /^[•◦]\s*(Working|Compacting context|Reviewing approval request)\s*\((?:\d+[hms]\s*)+[•·]\s*esc to (?:interrupt\)|interrup?…)$/.exec(row);
++    if (!status) { above.unshift(raw(y)); continue; }
++    const compact = status[1] === "Compacting context";
++    if (compact && /^└\s*Making room to continue\.$/.test(above[0]?.trim() ?? "")) above.shift();
++    if (status[1] === "Reviewing approval request" && /^└\s/.test(above[0]?.trim() ?? "")) above.shift();
++    if (!above.length && !compact && (start < cursorY || cursorX > 2)) {
++      const draft = [prompt[1]!];
++      for (let i = start + 1; i <= cursorY; i++) draft.push(line(i));
++      return { state: "draft", text: words(draft.join(" ")) };
++    }
++    if (start !== cursorY || cursorX !== 2 || prompt[1] !== "Ask Codex to do anything") return null;
++    if (!/^[•◦]\s*Queued follow-up inputs$/.test(above.shift()?.trim() ?? "") ||
++        !/^shift\+←\s+edit last queued message$/i.test(above.pop()?.trim() ?? "")) return null;
++    const first = /^↳\s+(.+)$/.exec(above.shift()?.trim() ?? "")?.[1];
++    if (!first || /^[!/?]/.test(first) || above.some((s) => !/^ {4,}[^\s↳]/.test(s))) return null;
++    let text = words([first, ...above].join(" "));
++    if (text.endsWith("…")) {
++      const prefix = text.slice(0, -1).trimEnd();
++      if (prefix.length < 16) return null;
++      const matches = sent.map(words).filter((s) => s.startsWith(prefix) && s.length > prefix.length);
++      if (matches.length !== 1) return null;
++      text = matches[0]!;
++    }
++    if (text === "Ask Codex to do anything") return null;
++    return { state: compact ? "compact" : "queued", text };
++  }
++  return null;
++}
++
++// Each key requires fresh evidence. Never paste a copy of a native queued item.
++export function followUpKey(item: FollowUp, current: FollowUp | null, recalled: boolean) {
++  if (!current || current.text !== item.text) return null;
++  if (recalled) return current.state === "draft" ? "Enter" : null;
++  return current.state === "queued" ? "ArrowLeft" : null;
++}
+diff --git a/changelog.d/codex-queued-follow-up.md b/changelog.d/codex-queued-follow-up.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..22a5b00970f6cd1da7771fa7c72eb999f2d65194
+--- /dev/null
++++ b/changelog.d/codex-queued-follow-up.md
+@@ -0,0 +1,5 @@
++### Added
++- Send a single queued Codex follow-up from the terminal input line without stopping the
++  current turn. During context compaction, the action waits for Codex to resume work.
++  Chat uses the same compact send action. Recognize wrapped previews during approval
++  review and verify the entire recalled draft before pressing Enter.
+diff --git a/changelog.d/codex-terminal-receipts.md b/changelog.d/codex-terminal-receipts.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..cf06abc0a53698f97d06c6ac128f0b280746cb34
+--- /dev/null
++++ b/changelog.d/codex-terminal-receipts.md
+@@ -0,0 +1,4 @@
++### Fixed
++- With `OVIS_CODEX_SEND_NOW_INTERRUPT=0`, **Send now** can clear a pending terminal message
++  when Codex records one matching user item in the same thread within two minutes. Keep
++  ambiguous messages for manual review and never type a second copy.
+diff --git a/docs/codex-follow-up.md b/docs/codex-follow-up.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..ed9a53c9b129887c1b20f4985509dd3c3a664f71
+--- /dev/null
++++ b/docs/codex-follow-up.md
+@@ -0,0 +1,16 @@
++# Sending a queued Codex follow-up
++
++For a terminal-backed Codex turn, **Send now** appears in the input line or Chat when the
++live composer is empty and the native queue shows one follow-up
++with the Shift+Left edit hint. During context compaction the button waits for work to
++resume for up to two minutes. Use **Cancel** to stop waiting. The same compact action
++also works while Codex displays its approval review status. It cannot answer a prompt.
++Wrapped previews are supported. A shortened preview must match exactly one longer
++message still waiting in this pane.
++
++Ovis asks Codex to recall the item with Shift+Left. It sends Enter only after seeing the
++same text in the live composer. It does not press Escape or paste a second copy. If the
++screen changes or the draft cannot be verified within two seconds, check the terminal.
++The text may be waiting in the composer. Questions, multiple entries, ambiguous previews,
++commands and custom key bindings are left for manual handling. Codex decides when it
++can consume a submitted message. This action does not change the separate Ovis queue.
