@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3 - 2027-01-01
+
+- Document a maintainer service for reproducible incidents from any project or empty directory. Keep report handling separate from publication and prevent recursive calls.
+
 ## 0.2.2 - 2026-12-31
 
 - Keep grouped limits inside the Ovis sidebar above the footer buttons. Resizing the agent list leaves them in place.

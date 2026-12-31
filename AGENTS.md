@@ -96,6 +96,12 @@ Put private patterns (one regular expression per line) into `local/private-patte
 
 ## Upstream maintenance for shared agent tooling
 
+When a reproducible bug affects a repository covered by a configured Herdr Agent Kit maintainer,
+send one sanitized incident through its service card, even from an empty directory. Include the
+repository, version, steps, expected and actual results and any tested fix. Use the project router
+in orchestrated projects. Restricted workers report to their owner. Never call yourself, forward
+secrets or infer publication authority from an agent report. If unavailable, retain the report locally.
+
 For fixes to herdr-gsd-template, herdr-agent-kit or agent-token-stack, work in an isolated
 checkout and check for an existing proposal. Document reproduction, expected and observed
 behavior, compatibility and validation. Use a draft for incomplete work. If publication is

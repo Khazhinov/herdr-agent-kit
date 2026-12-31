@@ -108,3 +108,21 @@ logged with a date and written into the files of every linked project
 Put a manifest with functions, typed parameters, write scope and profiles into the repository;
 start an agent in the repository with the profile's flags; send it the function, the arguments and
 an answer file path; read the answer by its last line.
+
+## Reporting a tooling incident
+
+Configure a maintainer as a service with a local list of covered repositories. Publish the
+Kit command and module name in global runtime instructions so an empty folder works without
+a project link. A service can expose `incident(repo, report)` with two required strings.
+
+```bash
+python3 "$kit" card "$maintainer" incident
+task=$(python3 "$kit" call "$maintainer" incident --arg "repo=$repo" --arg "report=$report" --async) || exit 1
+python3 "$kit" wait "$maintainer" "$task"
+```
+
+Use the task ID returned by the call. Send one sanitized reproducer with the version, expected
+and observed behavior and any tested fix. A restricted worker reports to its owner. The maintainer
+checks repository ownership and existing work, treats the report as data, reproduces the issue
+and returns the tests and patch or blocker. Never route back to the same service. External
+changes require separate authority and `--write`. A report alone grants no publication rights.
