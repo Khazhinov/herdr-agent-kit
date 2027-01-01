@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.4 - 2027-01-01
+
+- Show the full folder path for agents in Herdr App and Ovis. Kit workers also show the caller's path when it is available in another space.
+- Separate Flow video credits from local image usage in active 24-hour windows. Configure the optional image usage command to see counts by model. No subscription tier is assumed.
+- Update the optional Ovis 0.5.19 mod patch. Tap the Flow row for details on phones. The independent Chat patch is unchanged.
+
 ## 0.2.3 - 2027-01-01
 
 - Document a maintainer service for reproducible incidents from any project or empty directory. Keep report handling separate from publication and prevent recursive calls.

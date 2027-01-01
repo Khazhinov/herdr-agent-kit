@@ -1,3 +1,15 @@
+diff --git a/apps/host/herdr-core/core-wire-answers.ts b/apps/host/herdr-core/core-wire-answers.ts
+index 78f642438067445ebc4042db2a17a833e3278711..6527e7e8ebcfb95c1b85b2ade48b6b2e1d8985eb 100644
+--- a/apps/host/herdr-core/core-wire-answers.ts
++++ b/apps/host/herdr-core/core-wire-answers.ts
+@@ -274,6 +274,7 @@ export function createAnswers(hc: HcConnection, firstTurn: FirstTurn, forgetTurn
+       const record = await terminal(paneId, missing);
+       const shownRecord = options.codexSession && needsJob(record) ? withJob(record) : record;
+       const shownIds = placed.parent_pane_id ? new Set([placed.parent_pane_id]) : new Set<string>();
++      if (placed.kit_owner_pane_id) shownIds.add(placed.kit_owner_pane_id);
+       const built = buildPane(shownRecord, placed.workspace_id, placed.tab_id, shownIds, host, firstTurn, sessionOf);
+       if (placed.own_tab && !built.own_tab) return { ...built, own_tab: true };
+       if (!placed.own_tab && built.own_tab) {
 diff --git a/apps/host/herdr-host/mods.test.ts b/apps/host/herdr-host/mods.test.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..4153d830473eee88b629c3cd11ef3ec51ea50c7f
@@ -50,10 +62,10 @@ index 0000000000000000000000000000000000000000..4153d830473eee88b629c3cd11ef3ec5
 +});
 diff --git a/apps/host/herdr-host/mods.ts b/apps/host/herdr-host/mods.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..0a273bdd6d7f886ec2c91419dd13f2fc5ed1df85
+index 0000000000000000000000000000000000000000..74b537a917c97e9c7d122b16fdceb9173744ffb0
 --- /dev/null
 +++ b/apps/host/herdr-host/mods.ts
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,143 @@
 +import { hcMachine, runtime } from "../herdr-core/runtime.ts";
 +import { execFile } from "node:child_process";
 +import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
@@ -113,8 +125,13 @@ index 0000000000000000000000000000000000000000..0a273bdd6d7f886ec2c91419dd13f2fc
 +        name: label(w["name"]), used: number(w["used"]), reset: number(w["resets_at"]),
 +      }));
 +      const text = label(row["text"]);
-+      if (!windows.length && !text) continue;
-+      limits.push({ agent, label: label(row["label"]), text, windows, stale: !seen || Date.now() / 1000 - seen > 10800,
++      const counts = records(row["counts"]).slice(0, 2).map((item) => ({
++        name: label(item["name"]), value: label(item["value"]),
++      })).filter((item) => item.name && item.value);
++      const detail = typeof row["detail"] === "string" ? row["detail"].trim().slice(0, 1024) : "";
++      if (!windows.length && !text && !counts.length) continue;
++      limits.push({ agent, label: label(row["label"]), text, windows,
++        ...(counts.length ? { counts, detail } : {}), stale: !seen || Date.now() / 1000 - seen > 10800,
 +        credits: index === 0 ? number(records([a["resets"]])[0]?.["available"]) ?? 0 : 0 });
 +    }
 +  }
@@ -289,32 +306,33 @@ index 0588674ddab01c8ce5bbbce2dbba220de50f9e57..fd964e0c18bd5d267c75c29eea977fd8
                  <span aria-hidden="true">{position.index}/{position.count}</span>
                  <span className="visually-hidden">{position.words}</span>
 diff --git a/apps/web/src/components/AgentSidebar.tsx b/apps/web/src/components/AgentSidebar.tsx
-index b0094470621dc0bd6ad241d09a3be108a3ff108e..acff69d4adab1b4e53057bee375a67e71a4bad12 100644
+index b0094470621dc0bd6ad241d09a3be108a3ff108e..5bd79aeaf670a2370109c20493944b6b51b0c12e 100644
 --- a/apps/web/src/components/AgentSidebar.tsx
 +++ b/apps/web/src/components/AgentSidebar.tsx
 @@ -1,3 +1,4 @@
-+import { SpaceStar, Mods } from "./HerdrMods.tsx";
++import { SpaceStar, Mods, spacePath } from "./HerdrMods.tsx";
  import { hasOngoingWork, isAgentBusy } from "../../../../packages/protocol/agent-status.ts";
  import { machineOnline, machineSessionEnded } from "../lib/relay/pcSession.ts";
  import { memo, type RefObject, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-@@ -71,6 +72,7 @@ const GROUP_INK_CLASS: Record<AgentGroup, string> = {
+@@ -71,6 +72,8 @@ const GROUP_INK_CLASS: Record<AgentGroup, string> = {
  };
 
  interface AgentRowBodyProps {
 +  favorite?: boolean;
++  paths?: string[];
    mark: string | null;
    markKind: string | null;
    title: string;
-@@ -125,7 +127,7 @@ export function blockedLabel(pane: Pick<HerdrPane, "agent_kind" | "agent_message
+@@ -125,7 +128,7 @@ export function blockedLabel(pane: Pick<HerdrPane, "agent_kind" | "agent_message
    return pane.agent_message?.trim() || null;
  }
 
 -function AgentRowBody({ mark, markKind, title, name, context, tokens, backgroundTasks, plan, paneContext, status, note = null, muted, locked = false, blockedNote: blocked = null, blockedLabel: blockedShort = null, progress, helper = false, since = null, oneLine, twoLineGrid, online, selected, picked, filterContext, stateSaid, stateOwn }: AgentRowBodyProps) {
-+function AgentRowBody({ favorite, mark, markKind, title, name, context, tokens, backgroundTasks, plan, paneContext, status, note = null, muted, locked = false, blockedNote: blocked = null, blockedLabel: blockedShort = null, progress, helper = false, since = null, oneLine, twoLineGrid, online, selected, picked, filterContext, stateSaid, stateOwn }: AgentRowBodyProps) {
++function AgentRowBody({ favorite, paths = [], mark, markKind, title, name, context, tokens, backgroundTasks, plan, paneContext, status, note = null, muted, locked = false, blockedNote: blocked = null, blockedLabel: blockedShort = null, progress, helper = false, since = null, oneLine, twoLineGrid, online, selected, picked, filterContext, stateSaid, stateOwn }: AgentRowBodyProps) {
    const t = useT();
    const showProgress = progress !== undefined && isAgentBusy(status);
    const mutedContext = online && filterContext;
-@@ -137,7 +139,7 @@ function AgentRowBody({ mark, markKind, title, name, context, tokens, background
+@@ -137,7 +140,7 @@ function AgentRowBody({ mark, markKind, title, name, context, tokens, background
        {markKind && <span className="visually-hidden">{markKind}: </span>}
        <span className={cn("agent-main", oneLine ? "flex flex-wrap items-baseline gap-[var(--space-2)] min-w-0 h-[calc(var(--fs-md)*var(--lh-tight))] overflow-hidden" : "contents")}>
          <span className={cn("agent-title-line flex flex-wrap items-center gap-[var(--space-1)] min-w-0 h-[calc(var(--fs-md)*var(--lh-tight))] overflow-hidden", oneLine && "flex-[0_1_auto] max-w-full")}>
@@ -323,13 +341,32 @@ index b0094470621dc0bd6ad241d09a3be108a3ff108e..acff69d4adab1b4e53057bee375a67e7
            {status === "blocked" && blockedShort && <span className="agent-blocked flex-none overflow-hidden text-status-blocked text-xs leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap" aria-hidden={blocked !== null && blocked !== blockedShort ? "true" : undefined}>{blockedShort}</span>}
            {status === "blocked" && blocked !== null && blocked !== blockedShort && <span className="visually-hidden">{blocked}</span>}
            {/* how far the agent says it is, while it works or waits: its percent after the title, and in words for a
-@@ -412,12 +414,16 @@ const AgentItem = memo(function AgentItem({ base, agent, agentLabel, count, rowT
+@@ -157,7 +160,10 @@ function AgentRowBody({ mark, markKind, title, name, context, tokens, background
+         </span>}
+       </span>
+       {/* text as the plugin wrote it, never markup; its own line in either row height, cut where it is too long */}
+-      {!helper && tokens.length > 0 && <span className="agent-tokens overflow-hidden leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap text-text-dim text-xs tabular-nums">{tokens.join(" · ")}</span>}
++      {(paths.length > 0 || (!helper && tokens.length > 0)) && <span className="agent-tokens overflow-hidden leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap text-text-dim text-xs tabular-nums">
++        {paths.map((path, i) => <span key={i} className="host-agent-path">{path}</span>)}
++        {!helper && tokens.join(" · ")}
++      </span>}
+     </span>
+     <span className="agent-row-status inline-flex flex-none items-center">
+       {note !== null && <span className={FILTER_NOTE_CLASS}>{note}</span>}<BackgroundBadge count={backgroundTasks} /><PlanBadge plan={plan} /><ContextBadge context={paneContext} />
+@@ -412,12 +418,23 @@ const AgentItem = memo(function AgentItem({ base, agent, agentLabel, count, rowT
    const entry = { ...base.entry, pane, agent, agentLabel };
    const row = { machine, entry };
    const { online, title, ownTitle, name, mark, context, place, markKind, tokens } = describeAgent(row, oneLine, count, rowTokens, t, autoLabels);
 +  const mods = useContext(Mods);
-+  const space = machine.id === "local" && mods.favorites && title !== entry.workspace.label ? entry.workspace.label : "";
-+  const details = space ? context.split(" · ").filter((part) => part !== space) : [];
++  const paths: string[] = [];
++  if (machine.id === "local" && (mods.favorites || mods.groups.length)) {
++    const { workspace_id, label } = entry.workspace;
++    paths.push(spacePath(mods.groups, workspace_id, label));
++    const owner = pane.kit_owner_pane_id && machine.snapshot?.panes.find((item) => item.pane_id === pane.kit_owner_pane_id);
++    const caller = owner && machine.snapshot?.workspaces.find((item) => item.workspace_id === owner.workspace_id);
++    if (caller && caller.workspace_id !== workspace_id) paths.push("from " + spacePath(mods.groups, caller.workspace_id, caller.label));
++  }
++  const details = paths.length ? context.split(" · ").filter((part) => part !== entry.workspace.label).join(" · ") : context;
 +  const favorite = machine.id === "local" && mods.favorites?.includes(entry.workspace.workspace_id);
    const spoken = [title, markKind, ...(depth > 0 ? [] : [name, ...context.split(" · ")])];
    const missingContext = [entry.canonicalAgent, entry.workspace.label, machine.name].filter((part) => part && !spoken.includes(part)).join(" · ");
@@ -337,25 +374,25 @@ index b0094470621dc0bd6ad241d09a3be108a3ff108e..acff69d4adab1b4e53057bee375a67e7
    const blockedShort = online && status === "blocked" ? blockedLabel(pane, t) : null;
    const progress = online && pane.agent_progress !== undefined && isAgentBusy(status) ? t("Progress {percent}%", { percent: pane.agent_progress }) : null;
 -  const tooltip = [...new Set([pane.pane_id, title, ownTitle, agent?.title?.trim(), place, count === 1 ? machine.name : null, startedBy, blocked, progress, ...tokens, markKind, name, agent?.display_agent, pane.cwd, offlineWord].filter(Boolean))].join("\n");
-+  const tooltip = [...new Set([pane.pane_id, space, title, ownTitle, agent?.title?.trim(), place, count === 1 ? machine.name : null, startedBy, blocked, progress, ...tokens, markKind, name, agent?.display_agent, pane.cwd, offlineWord].filter(Boolean))].join("\n");
++  const tooltip = [...new Set([pane.pane_id, ...paths, title, ownTitle, agent?.title?.trim(), place, count === 1 ? machine.name : null, startedBy, blocked, progress, ...tokens, markKind, name, agent?.display_agent, pane.cwd, offlineWord].filter(Boolean))].join("\n");
    const pinKey = sidebarPinKey(machine.id, pane.pane_id);
    const toggleMenu = (anchor: HTMLElement, point?: { x: number; y: number }, previousFocus?: HTMLElement | null): void =>
      setMenu(menuOpen ? null : { key: pinKey, anchor, point, previousFocus });
-@@ -491,7 +497,7 @@ const AgentItem = memo(function AgentItem({ base, agent, agentLabel, count, rowT
+@@ -491,7 +508,7 @@ const AgentItem = memo(function AgentItem({ base, agent, agentLabel, count, rowT
        }}>
        {missingContext && <span className="visually-hidden">{missingContext} · </span>}
        {picked && <span className="visually-hidden">{t("In selection")} · </span>}
 -      <AgentRowBody mark={mark} markKind={markKind} title={title} name={name} context={context} tokens={tokens} backgroundTasks={online ? pane.background_tasks : 0} plan={online ? pane.plan : undefined} paneContext={online && sidebarContext ? pane.context : undefined} status={status} note={filterContext && selected ? t("Selected") : null} muted={muted} locked={locked} blockedNote={blocked} blockedLabel={blockedShort} progress={online ? pane.agent_progress : undefined} helper={depth > 0} since={since} oneLine={oneLine} twoLineGrid={twoLineGrid} online={online} selected={selected} picked={picked} filterContext={filterContext} stateSaid={stateSaid} stateOwn={stateOwn} />
-+      <AgentRowBody favorite={Boolean(favorite)} mark={mark} markKind={markKind} title={title} name={name} context={space ? (oneLine ? details : [space, ...details]).filter(Boolean).join(" · ") : context} tokens={oneLine && space ? [space, ...tokens] : tokens} backgroundTasks={online ? pane.background_tasks : 0} plan={online ? pane.plan : undefined} paneContext={online && sidebarContext ? pane.context : undefined} status={status} note={filterContext && selected ? t("Selected") : null} muted={muted} locked={locked} blockedNote={blocked} blockedLabel={blockedShort} progress={online ? pane.agent_progress : undefined} helper={depth > 0} since={since} oneLine={oneLine} twoLineGrid={twoLineGrid} online={online} selected={selected} picked={picked} filterContext={filterContext} stateSaid={stateSaid} stateOwn={stateOwn} />
++      <AgentRowBody favorite={Boolean(favorite)} mark={mark} markKind={markKind} title={title} name={name} context={details} paths={paths} tokens={tokens} backgroundTasks={online ? pane.background_tasks : 0} plan={online ? pane.plan : undefined} paneContext={online && sidebarContext ? pane.context : undefined} status={status} note={filterContext && selected ? t("Selected") : null} muted={muted} locked={locked} blockedNote={blocked} blockedLabel={blockedShort} progress={online ? pane.agent_progress : undefined} helper={depth > 0} since={since} oneLine={oneLine} twoLineGrid={twoLineGrid} online={online} selected={selected} picked={picked} filterContext={filterContext} stateSaid={stateSaid} stateOwn={stateOwn} />
      </button>
      <div className={cn(
        "agent-actions flex items-center flex-none",
 diff --git a/apps/web/src/components/HerdrMods.css b/apps/web/src/components/HerdrMods.css
 new file mode 100644
-index 0000000000000000000000000000000000000000..4f442a3dd3442e2565175740b87ecd37af4de259
+index 0000000000000000000000000000000000000000..8e1ba7fdec763053558c2a8363930cc70d784019
 --- /dev/null
 +++ b/apps/web/src/components/HerdrMods.css
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,66 @@
 +.host-folder, .host-limits { color: var(--text); font-size: 13px; }
 +.host-folder { display: flex; width: 100%; gap: 7px; align-items: center; min-height: 38px; background: transparent; border: none; border-radius: 7px; padding-inline: 4px 10px; cursor: pointer; font-variant-numeric: tabular-nums; }
 +.host-children { list-style: none; margin: 0; padding: 0; }
@@ -373,6 +410,14 @@ index 0000000000000000000000000000000000000000..4f442a3dd3442e2565175740b87ecd37
 +.host-meter[data-stale] { opacity: .58; }
 +.host-meter strong { width: 28px; text-align: center; overflow-wrap: anywhere; }
 +.host-meter > span { flex: 1; min-width: 0; padding-block: 4px; text-align: center; overflow-wrap: anywhere; }
++.host-agent-path { display: block; white-space: normal; overflow-wrap: anywhere; }
++.host-counts { flex: 1; min-width: 0; overflow-wrap: anywhere; }
++.host-counts summary { display: flex; align-items: center; cursor: pointer; min-height: 44px; gap: 6px; }
++.host-counts summary::-webkit-details-marker { display: none; }
++.host-counts summary span { flex: 1; font-size: 11px; color: var(--text-dim); }
++.host-counts b { display: block; color: var(--text); font-size: 12px; }
++.host-counts[open] svg { transform: rotate(180deg); }
++.host-counts > span { display: block; padding-block: 4px; white-space: pre-line; }
 +.host-meter > .host-window { align-self: flex-end; }
 +.host-meter-label { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; text-align: right; column-gap: 3px; font-size: 11px; line-height: 1.3; }
 +.host-meter-usage { display: inline-flex; align-items: baseline; gap: 3px; margin-inline-end: auto; min-width: 0; text-align: left; }
@@ -437,14 +482,14 @@ index 0000000000000000000000000000000000000000..038980a700c8eaf15509930ffe0e73d5
 +});
 diff --git a/apps/web/src/components/HerdrMods.test.ts b/apps/web/src/components/HerdrMods.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..aaa3d23f98c0b3d57f034bf073662d90cc73db84
+index 0000000000000000000000000000000000000000..dcece2c504297645181f5582e2a9484e4bb85225
 --- /dev/null
 +++ b/apps/web/src/components/HerdrMods.test.ts
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,79 @@
 +import { expect, test } from "bun:test";
 +import { act, createElement } from "react";
 +import { openPage } from "../lib/page.fixture.ts";
-+import { groupSpaces, Mods, useSidebarLimits, visibleWorkspaceRows } from "./HerdrMods.tsx";
++import { groupSpaces, spacePath, Mods, useSidebarLimits, visibleWorkspaceRows } from "./HerdrMods.tsx";
 +
 +import { filterWorkspaceGroups } from "../lib/sidebarFilter.ts";
 +
@@ -455,6 +500,13 @@ index 0000000000000000000000000000000000000000..aaa3d23f98c0b3d57f034bf073662d90
 +  { id: "root", name: "Projects", parent: null, folded: true, spaces: ["a", "a", "gone"] },
 +  { id: "child", name: "Nested", parent: "root", folded: false, spaces: ["b"] },
 +];
++test("space paths distinguish duplicate names through folded parents and stop at cycles", () => {
++  expect(spacePath(groups, "a", "common")).toBe("Projects / common");
++  expect(spacePath(groups, "b", "common")).toBe("Projects / Nested / common");
++  expect(spacePath(groups, "c", "common")).toBe("common");
++  expect(spacePath(groups.map((g) => ({ ...g, parent: "child" })), "b", "common")).toBe("Nested / common");
++});
++
 +test("groups preserve unassigned workspaces, count descendants and expose matching rows on search", () => {
 +  const closed = groupSpaces(groups, rows, new Map(), false);
 +  expect(closed).toEqual([expect.objectContaining({ count: 2, status: "blocked", open: false }), rows[2]!]);
@@ -481,7 +533,8 @@ index 0000000000000000000000000000000000000000..aaa3d23f98c0b3d57f034bf073662d90
 +
 +test("drawer limits remember both choices without hiding desktop limits", async () => {
 +  const page = openPage();
-+  const row = { agent: "codex", label: "All", credits: 0, stale: false, text: "", windows: [] };
++  const row = { agent: "antigravity", label: "Flow", credits: 0, stale: false, text: "fallback", windows: [],
++    counts: [{ name: "video", value: "200 left" }, { name: "images 24h", value: "9 used" }], detail: "Daily usage" };
 +  function Footer({ drawer }: { drawer: boolean }) {
 +    const { panel, button } = useSidebarLimits(drawer);
 +    return createElement("footer", null, panel, button);
@@ -492,6 +545,8 @@ index 0000000000000000000000000000000000000000..aaa3d23f98c0b3d57f034bf073662d90
 +  const toggle = () => act(async () => { page.one<HTMLButtonElement>("button").click(); });
 +  try {
 +    await render(true);
++    expect(page.one("summary").textContent).toContain("video200 leftimages 24h9 used");
++    expect(page.one("details").textContent).toContain("Daily usage");
 +    expect(panel().hasAttribute("popover")).toBe(false);
 +    expect(panel().hidden).toBe(false);
 +    await toggle();
@@ -512,10 +567,10 @@ index 0000000000000000000000000000000000000000..aaa3d23f98c0b3d57f034bf073662d90
 +});
 diff --git a/apps/web/src/components/HerdrMods.tsx b/apps/web/src/components/HerdrMods.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..50447a8ede93dcae71a7ff56f445397a37138c2f
+index 0000000000000000000000000000000000000000..b88c49bd49c065a4ce0d9ea1a56c96d430a30913
 --- /dev/null
 +++ b/apps/web/src/components/HerdrMods.tsx
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,195 @@
 +import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 +import { ChevronDown, ChevronRight, Folder, FolderOpen, Gauge, Star } from "lucide-react";
 +import type { HerdrMods, SpaceFolder } from "../../../../packages/protocol/herdr-mods.ts";
@@ -577,6 +632,19 @@ index 0000000000000000000000000000000000000000..50447a8ede93dcae71a7ff56f445397a
 +  return enabled ? { ...data, toggleFavorite, favoritesOnly, toggleFilter: () => setOnly((active) => !active) } : empty;
 +}
 +
++export function spacePath(groups: SpaceFolder[], id: string, label: string) {
++  const parts = [label || id];
++  const seen = new Set<string>();
++  let group = groups.find((item) => item.spaces.includes(id));
++  while (group && !seen.has(group.id)) {
++    seen.add(group.id);
++    parts.unshift(group.name);
++    const parent = group.parent;
++    group = parent ? groups.find((item) => item.id === parent) : undefined;
++  }
++  return parts.join(" / ");
++}
++
 +export function SpaceStar() {
 +  return <Star className="host-space-star" size={12} fill="currentColor" aria-label="Favorite space" />;
 +}
@@ -621,7 +689,11 @@ index 0000000000000000000000000000000000000000..50447a8ede93dcae71a7ff56f445397a
 +        {first && <AgentMark agent={row.agent === "antigravity" ? "agy" : row.agent} size={17} />}
 +      </div>
 +      <strong title={name}>{row.label || "All"}{row.credits > 0 && " +" + row.credits}</strong>
-+      {row.text && <span>{row.text}</span>}
++      {row.counts?.length && row.detail ? <details className="host-counts">
++        <summary>{row.counts.map((count) => <span key={count.name}>{count.name}<b>{count.value}</b></span>)}
++          <ChevronDown aria-hidden="true" size={14} /></summary>
++        <span>{row.detail}</span>
++      </details> : row.text && <span>{row.text}</span>}
 +      {row.windows.map((w, i) => {
 +        const value = w.used === null ? null : Math.round(left ? 100 - w.used : w.used);
 +        const reset = w.reset && w.reset * 1000 > Date.now() ? new Date(w.reset * 1000) : null;
@@ -941,21 +1013,22 @@ index 7cfe96e4070eba94de438d89788cfeac85579d4c..bc931697a56cf5859b9fcfc52bc2f6e8
    const rowOf = (machineId: string, paneId: string): AgentRow | undefined => allRows.find(({ machine, entry }) => machine.id === machineId && entry.pane.pane_id === paneId);
 diff --git a/changelog.d/herdr-sidebar-mods.md b/changelog.d/herdr-sidebar-mods.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..349febdc6ad548d15f553686550c47126a197d78
+index 0000000000000000000000000000000000000000..bb8cb398faeac3a4ae6e620ea1d53c9816332771
 --- /dev/null
 +++ b/changelog.d/herdr-sidebar-mods.md
-@@ -0,0 +1,5 @@
+@@ -0,0 +1,6 @@
 +### Added
 +- Local hosts can display nested Herdr App space groups and Agent Kit usage limits in the
 +  sidebar when the matching mods are installed and configured.
 +  The footer star filters the group tree by favorite space. Limits stay in the footer on desktop.
 +  On phones the gauge toggles the section and the browser remembers the choice. Quotas show the period and percentage on the left and a localized reset time on the right.
++  Agent rows show folder paths and cross-space Kit callers. Tap the Flow counts for image usage details.
 diff --git a/docs/herdr-mods.md b/docs/herdr-mods.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..9d93605a8ad40d80e47dc6c9af8761d490cd14b4
+index 0000000000000000000000000000000000000000..0edf6157a7c38d98c4413c1ab8ed38a50514f363
 --- /dev/null
 +++ b/docs/herdr-mods.md
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,19 @@
 +# Optional Herdr App sidebar integration
 +
 +This fork can display host groups and Agent Kit limits in Ovis. Configure the local host process and restart Ovis.
@@ -973,12 +1046,52 @@ index 0000000000000000000000000000000000000000..9d93605a8ad40d80e47dc6c9af8761d4
 +With Agent Kit 0.1.10 or later, use the space menu to add or remove a star. The footer star filters the existing group tree, including pinned spaces in their original folders. Tap again to restore normal folds. A star on an agent identifies its space. Closing an agent leaves its space starred. Pins are independent.
 +
 +Only the local driver can change a live space. Ovis and Herdr App share machine-qualified space IDs in `space-favorites.json` in the configured Herdr App directory. Grant the service write access there only if trusted. Old terminal labels are ignored. When upgrading, star the corresponding spaces before closing the old terminals.
++
++Agent rows show the full folder path even in compact mode. A Kit worker also shows the caller's path when its tool and owner labels identify a visible pane in another space. With Agent Kit 0.2.4 and the image usage source configured, the Flow row separates remaining video credits from local image use in active 24-hour windows. Tap it for model details. Local counts can miss activity on other clients.
+diff --git a/packages/hc/snapshot.test.ts b/packages/hc/snapshot.test.ts
+index 8e1e3f85f751fe99ea875c135662bae1795a0820..905d649f7f75b307971b674945f650534bccb704 100644
+--- a/packages/hc/snapshot.test.ts
++++ b/packages/hc/snapshot.test.ts
+@@ -489,6 +489,16 @@ describe("buildSnapshot, what herdr-core reports beyond placement", () => {
+     ]);
+   });
+
++  it("reports only visible Kit callers without changing terminal nesting", () => {
++    const snapshot = buildSnapshot([terminal("t1"),
++      terminal("t2", { labels: { "orch.tool": "demo", "orch.owner": "t1" } }),
++      terminal("t3", { labels: { "orch.tool": "demo", "orch.owner": "gone" } }),
++      terminal("t4", { labels: { "orch.owner": "t1" } }),
++    ], null, "0.1.17");
++    expect(snapshot.panes.map((p) => (p as HerdrPane).kit_owner_pane_id)).toEqual([undefined, "t1", undefined, undefined]);
++    expect((snapshot.panes[1] as HerdrPane).parent_pane_id).toBeUndefined();
++  });
++
+   it("keeps a helper of a terminal under Other terminals right after it there", () => {
+     const snapshot = buildSnapshot([terminal("t1"), terminal("t2"), terminal("t3", { parent: "t1" })], null, "0.1.17");
+     expect(snapshot.tabs.map((t) => t.tab_id)).toEqual([`${OTHER_WORKSPACE_ID}:t1`, `${OTHER_WORKSPACE_ID}:t3`, `${OTHER_WORKSPACE_ID}:t2`]);
+diff --git a/packages/hc/snapshot.ts b/packages/hc/snapshot.ts
+index 49c8ab37367bedc650876f6638c4e8dba46e1716..dc5653ac5882c1135f9cb2d49530b7c820cc9120 100644
+--- a/packages/hc/snapshot.ts
++++ b/packages/hc/snapshot.ts
+@@ -411,10 +411,12 @@ export function paneOf(terminal: HcTerminal, workspaceId: string, tabId: string,
+   const cwd = terminal.foreground?.cwd ?? terminal.cwd;
+   const session = sessionOf?.(terminal) ?? null;
+   const status = effectiveStatus(terminal.status, terminal.records);
++  const owner = terminal.labels?.["orch.tool"] && terminal.labels["orch.owner"];
+   const time = terminal.status ? coreStatusTime(status, terminal.status_ms) : undefined;
+   return {
+     ...(time ? { core_status_time: time } : {}),
+     ...(session ? { agent_session: session } : {}),
++    ...(owner && owner !== terminal.address && shown.has(owner) ? { kit_owner_pane_id: owner } : {}),
+     ...(terminal.parent && terminal.parent !== terminal.address && shown.has(terminal.parent) ? { parent_pane_id: terminal.parent } : {}),
+     ...(terminal.labels?.[SPACE_LABEL] === workspaceId && terminal.labels?.[TAB_LABEL] === tabId ? {} : { own_tab: true as const }),
+     ...reportedFacts(status),
 diff --git a/packages/protocol/herdr-mods.ts b/packages/protocol/herdr-mods.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..7de4537dd61caf6709ddee62f689c4e2fdc68a1f
+index 0000000000000000000000000000000000000000..46cbad58d0286a7f0d2b01c60ba9945946c60de6
 --- /dev/null
 +++ b/packages/protocol/herdr-mods.ts
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,25 @@
 +export interface SpaceFolder {
 +  id: string;
 +  name: string;
@@ -993,6 +1106,8 @@ index 0000000000000000000000000000000000000000..7de4537dd61caf6709ddee62f689c4e2
 +  stale: boolean;
 +  credits: number;
 +  text: string;
++  counts?: { name: string; value: string }[];
++  detail?: string;
 +  windows: { name: string; used: number | null; reset: number | null }[];
 +}
 +
@@ -1002,3 +1117,15 @@ index 0000000000000000000000000000000000000000..7de4537dd61caf6709ddee62f689c4e2
 +  limits: LimitRow[];
 +  left: boolean;
 +}
+diff --git a/packages/protocol/protocol.ts b/packages/protocol/protocol.ts
+index 38bae31a02086c42850c8f0147ce951b25d61358..7a732f21ab674be9e43ab123840364124cebc049 100644
+--- a/packages/protocol/protocol.ts
++++ b/packages/protocol/protocol.ts
+@@ -105,6 +105,7 @@ export type HerdrPane = PaneInfo & {
+   copilot_processing?: boolean;
+   background_tasks?: number; background_wait?: true | undefined; turn_failed?: true; plan?: PlanSummary; context?: PaneContext;
+   parent_pane_id?: string;
++  kit_owner_pane_id?: string;
+   own_tab?: true;
+   agent_kind?: string;
+   agent_message?: string;
