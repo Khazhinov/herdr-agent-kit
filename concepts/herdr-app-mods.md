@@ -149,8 +149,8 @@ Run `node tests/space-picker.mjs` and `bash tests/remember-cwd.sh` from the repo
 
 Right-click a space and choose **Add to favorites** or **Remove from favorites**. The star in the Spaces header filters the existing tree and keeps the parent folders visible. Click again to return to the full tree. Agents shows the full group path below each title, including pinned and nested agents.
 For example, `Work / Alpha / common` stays distinct from `Work / Beta / common` when groups fold.
-Hover for the full path in a narrow sidebar. A Kit worker in a different space also shows the
-caller's path when known. Children without a space inherit the parent's path. A small star marks favorites. The machine name appears when agents span multiple machines. Pinning is independent.
+The path and any known Kit caller in another space share one line. When the line is too wide,
+it scrolls back and forth. Hover to read both paths in the tooltip. Children without a space inherit the parent's path. A small star marks favorites. The machine name appears when agents span multiple machines. Pinning is independent.
 
 Herdr App and Ovis share `space-favorites.json` in the Herdr App home directory. It stores space IDs including the machine prefix where applicable. Closing an agent leaves the space starred. On upgrade, star the spaces you want to keep. The old `kit.favorite` terminal labels are ignored.
 

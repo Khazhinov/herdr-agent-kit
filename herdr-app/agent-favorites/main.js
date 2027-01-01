@@ -4,7 +4,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, settings, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -100,17 +100,29 @@ function spacePaths(snapshot) {
   }));
 }
 
-function caption(t, name, paths, color) {
-  return v_flex().flex_1().min_w(0).justify_center()
-    .child(div().truncate().text_size(12.5).line_height(1.1).text_color(color).child(name))
-    .children(paths.map(path => div().truncate().text_ellipsis_middle()
-      .text_size(10.5).line_height(1.1).text_color(t.muted).child(path)));
+// Measure the unshrunk label and its clip separately. GPUI runs the loop only while drawn.
+function pathLine(t, id, paths, size) {
+  const measure = key => ({ width }, cx) => {
+    const px = width / (Number(settings().zoom) || 1);
+    if (size[key] === px) return;
+    size[key] = px;
+    cx.notify();
+  };
+  const overflow = size.text - size.slot;
+  return h_flex().id("path-" + id).w_full().min_w(0).overflow_hidden()
+    .on_size_change(measure("slot"))
+    .child(div().id("text-path-" + id).relative().flex_none().whitespace_nowrap()
+      .text_size(10.5).line_height(1.1).text_color(t.muted)
+      .on_size_change(measure("text"))
+      .when(overflow > 0, el => el.loop("left", { from: 0, to: -overflow, period: Math.max(6000, overflow * 60) }))
+      .child(paths.join(" · ")));
 }
 
 export default class Agents extends View {
   init(_props, cx) {
     if (props()?.sortMenu) return;
     this.folded = new Set();
+    this.pathSizes = new Map();
     // Each agent's last state and when it changed (ms), kept across restarts.
     try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
     if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
@@ -208,7 +220,7 @@ export default class Agents extends View {
     });
   }
 
-  subRow(t, s, shown, compact, paths) {
+  subRow(t, s, shown, compact, paths, caption) {
     const k = s.t;
     const name = k.name || k.template || k.program?.name || k.address;
     const st = kidStatus(k, this.listed);
@@ -219,7 +231,7 @@ export default class Agents extends View {
       .pl(39)
       .pr(8)
       .rounded(8)
-      .h(paths.length ? 34 + (paths.length - 1) * 13 : 26)
+      .h(paths.length ? 34 : 26)
       .tooltip([name, ...paths].join("\n"))
       .flex_none()
       .gap(0)
@@ -232,7 +244,7 @@ export default class Agents extends View {
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
-      .child(caption(t, name, paths, on ? t.foreground : t.muted))
+      .child(caption(`sub-${k.address}`, name, paths, on ? t.foreground : t.muted))
       .child(this.status(t, { status: st }, compact));
   }
 
@@ -298,11 +310,21 @@ export default class Agents extends View {
     list = [...pinned, ...rest];
     setAgentOrder(list.map((a) => a.address));
 
+    const sizes = new Map();
+    const caption = (id, name, paths, color) => {
+      const box = v_flex().flex_1().min_w(0).justify_center()
+        .child(div().truncate().text_size(12.5).line_height(1.1).text_color(color).child(name));
+      if (!paths.length) return box;
+      const size = this.pathSizes.get(id) ?? {};
+      sizes.set(id, size);
+      return box.child(pathLine(t, id, paths, size));
+    };
+
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
       const r = row(a, i, subs);
       if (this.folded.has(a.address)) return [r];
-      return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority, location(s.t)))];
+      return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority, location(s.t), caption))];
     };
 
     // The fold chevron; folded, the count too, colored by the most urgent one.
@@ -394,7 +416,7 @@ export default class Agents extends View {
       return h_flex()
         .id(`ag-${a.address}`)
         .px(8)
-        .h(paths.length ? 36 + (paths.length - 1) * 13 : 30)
+        .h(paths.length ? 36 : 30)
         .flex_none()
         .rounded(8)
         .items_center()
@@ -417,7 +439,7 @@ export default class Agents extends View {
         .child(h_flex().id("agent-title-" + a.address).flex_1().min_w(0).gap(5).items_center()
           .tooltip(tip)
           .when(stars.has(a.space), el => el.child(svg("mods/agent-favorites/star.svg").size(11).flex_none().text_color("#d9a441")))
-          .child(caption(t, name, paths, idle ? t.muted : t.foreground)))
+          .child(caption(`ag-${a.address}`, name, paths, idle ? t.muted : t.foreground)))
         .when(multipleMachines && Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
         .when(this.hovered === a.address, el => el.child(pin))
@@ -466,6 +488,7 @@ export default class Agents extends View {
       ? list.flatMap(withKids)
       : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))]);
 
+    this.pathSizes = sizes;
     return v_flex()
       .size_full()
       .min_h(0)

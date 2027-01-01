@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.6 - 2027-01-01
+
+- Keep the agent's folder path and any Kit caller on one line in Herdr App and the optional Ovis 0.5.19 sidebar mod. Only paths wider than the available space scroll back and forth.
+- Keep the full paths in desktop tooltips. In Ovis, users who prefer reduced motion can scroll the line manually.
+
 ## 0.2.5 - 2027-01-01
 
 - Keep the Ovis limits toggle available on touch screens wider than 768 px, including phones in landscape. Tap the Limits heading to hide the panel and the gauge to bring it back. Preserve the choice across rotation and reload.

@@ -12,6 +12,9 @@ function element() {
     when(ok, fn) { return ok ? fn(this) : this; },
     child(c) { this.parts.push(c); return this; },
     children(cs) { this.parts.push(...cs); return this; },
+    h(height) { this.height = height; return this; },
+    on_size_change(fn) { this.resize = fn; return this; },
+    loop(property, policy) { this.motion = { property, ...policy }; return this; },
     tooltip(tip) { this.tip = tip; return this; },
   }, { get: (obj, key) => obj[key] ?? (() => el) });
   return el;
@@ -24,7 +27,7 @@ for (const sort of ["priority", "grouped"]) {
   nodes.clear();
   const mod = runInNewContext(source + "\nnew Agents()", {
     View: class {}, div: element, svg: element, v_flex: element, h_flex: element,
-    layout: () => null, theme: () => ({}), props: () => ({}), panes: () => [], focused: () => null,
+    settings: () => ({ zoom: 1.5 }), layout: () => null, theme: () => ({}), props: () => ({}), panes: () => [], focused: () => null,
     setAgentOrder() {}, shared: key => key === "agents.sort" ? sort : key === "space-groups" ? { groups: [
       { id: "root", name: "Work", folded: true },
       { id: "one", name: "Alpha", parent: "root", spaces: ["host/a"] },
@@ -39,12 +42,30 @@ for (const sort of ["priority", "grouped"]) {
   });
   mod.init({}, { timer: { every() {} } });
   mod.render();
-  for (const [id, space] of [["ag-host/a", "Work / Alpha / common"], ["ag-host/b", "Work / Beta / common"],
+  for (const [id, space] of [["ag-host/a", "Work / Alpha / common"], ["ag-host/b", "Work / Beta / common · from Work / Alpha / common"],
     ["sub-host/c", "Gamma"], ["sub-host/d", "Work / Beta / Remote"], ["sub-host/e", "Work / Beta / Remote"]]) {
     const content = words(nodes.get(id));
     assert.ok(content.includes("Bot") && content.includes(space), id + " " + content);
   }
-  assert.ok(words(nodes.get("ag-host/b")).includes("from Work / Alpha / common"));
+  assert.equal(nodes.get("ag-host/b").height, 36);
+  assert.equal(nodes.get("sub-host/d").height, 34);
+  assert.ok(nodes.get("agent-title-host/b").tip.includes("\nfrom Work / Alpha / common"));
+  const cx = { notify() {} };
+  for (const id of ["ag-host/b", "sub-host/d"]) {
+    const slot = "path-" + id;
+    const text = "text-" + slot;
+    nodes.get(slot).resize({ width: 180 }, cx);
+    nodes.get(text).resize({ width: 180 }, cx);
+    mod.render();
+    assert.equal(Object.hasOwn(nodes.get(text), "motion"), false);
+    nodes.get(text).resize({ width: 270 }, cx);
+    mod.render();
+    assert.equal(nodes.get(text).motion.property, "left");
+    assert.equal(nodes.get(text).motion.to, -60);
+    nodes.get(slot).resize({ width: 300 }, cx);
+    mod.render();
+    assert.equal(Object.hasOwn(nodes.get(text), "motion"), false);
+  }
   assert.ok(!nodes.has("ag-host/c"));
 }
 console.log("Agent space captions: PASS");

@@ -305,12 +305,47 @@ index 0588674ddab01c8ce5bbbce2dbba220de50f9e57..fd964e0c18bd5d267c75c29eea977fd8
                {position && <span className="context-position flex-none text-meta font-medium tabular-nums text-text-dim [@media(max-width:419px)]:hidden" title={position.words}>
                  <span aria-hidden="true">{position.index}/{position.count}</span>
                  <span className="visually-hidden">{position.words}</span>
+diff --git a/apps/web/src/components/AgentSidebar.test.tsx b/apps/web/src/components/AgentSidebar.test.tsx
+index 62a32795da2e632696471589581c6636f5a6af93..a368d5abf02425b133b6cc43da5275c876d4f689 100644
+--- a/apps/web/src/components/AgentSidebar.test.tsx
++++ b/apps/web/src/components/AgentSidebar.test.tsx
+@@ -16,6 +16,7 @@ import type { SidebarFilter } from "../lib/sidebarFilter.ts";
+ import { SidebarFilterProvider } from "../lib/sidebarFilterContext.ts";
+ import { setSidebarPins } from "../lib/sidebarPins.ts";
+ import { clearAgentStep, drawnAgentList, stepAgent, syncAgentStep } from "../lib/adjacentTarget.ts";
++import { Mods } from "./HerdrMods.tsx";
+ import { AgentSidebar } from "./AgentSidebar.tsx";
+
+ const fixture: Machine[] = JSON.parse(JSON.stringify(machinesFixture.machines));
+@@ -86,6 +87,22 @@ describe("AgentSidebar phone sheet live row", () => {
+     <AgentSidebar machines={machines} selectedMachineId="local" selectedPaneId={paneId} stateWord={(machine) => machine.state} onSelect={() => {}} />
+   </SettingsProvider>;
+
++  it("keeps the nested space and Kit caller on one path line, separate from tokens", async () => {
++    const machines = roster();
++    const snapshot = machines.find(m => m.id === "local")!.snapshot!;
++    snapshot.panes.find(p => p.pane_id === paneId)!.kit_owner_pane_id = "w1D:p1";
++    const groups = [
++      { id: "root", name: "Work", parent: null, folded: false, spaces: ["w1D"] },
++      { id: "nested", name: "Apps", parent: "root", folded: false, spaces: ["w1C"] },
++    ];
++    await page.render(<Mods.Provider value={{ groups, limits: [], left: false }}>{view(machines)}</Mods.Provider>);
++    const row = rowOf(paneId);
++    const paths = row.querySelectorAll(".host-agent-path");
++    expect(paths).toHaveLength(1);
++    expect(paths[0]!.textContent).toBe("Work / Apps / checkout-api · from Work / web-dashboard");
++    expect(row.querySelector(".agent-tokens")?.textContent).toEndWith("95%");
++  });
++
+   it("says how long an agent has been in its state only where this page saw the state begin, never a reload's guess", async () => {
+     const at = (status: AgentStatus) => roster().map((machine) => ({ ...machine, snapshot: machine.snapshot && {
+       ...machine.snapshot, panes: machine.snapshot.panes.map((pane) => pane.pane_id === paneId ? { ...pane, agent_status: status } : pane),
 diff --git a/apps/web/src/components/AgentSidebar.tsx b/apps/web/src/components/AgentSidebar.tsx
-index b0094470621dc0bd6ad241d09a3be108a3ff108e..5bd79aeaf670a2370109c20493944b6b51b0c12e 100644
+index b0094470621dc0bd6ad241d09a3be108a3ff108e..1b08180145ddf7030a9d9425a5695de518b57122 100644
 --- a/apps/web/src/components/AgentSidebar.tsx
 +++ b/apps/web/src/components/AgentSidebar.tsx
 @@ -1,3 +1,4 @@
-+import { SpaceStar, Mods, spacePath } from "./HerdrMods.tsx";
++import { SpaceStar, Mods, spacePath, scrollPath } from "./HerdrMods.tsx";
  import { hasOngoingWork, isAgentBusy } from "../../../../packages/protocol/agent-status.ts";
  import { machineOnline, machineSessionEnded } from "../lib/relay/pcSession.ts";
  import { memo, type RefObject, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -347,7 +382,7 @@ index b0094470621dc0bd6ad241d09a3be108a3ff108e..5bd79aeaf670a2370109c20493944b6b
        {/* text as the plugin wrote it, never markup; its own line in either row height, cut where it is too long */}
 -      {!helper && tokens.length > 0 && <span className="agent-tokens overflow-hidden leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap text-text-dim text-xs tabular-nums">{tokens.join(" · ")}</span>}
 +      {(paths.length > 0 || (!helper && tokens.length > 0)) && <span className="agent-tokens overflow-hidden leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap text-text-dim text-xs tabular-nums">
-+        {paths.map((path, i) => <span key={i} className="host-agent-path">{path}</span>)}
++        {paths.length > 0 && <span className="host-agent-path"><span ref={scrollPath}>{paths.join(" · ")}</span></span>}
 +        {!helper && tokens.join(" · ")}
 +      </span>}
      </span>
@@ -389,10 +424,10 @@ index b0094470621dc0bd6ad241d09a3be108a3ff108e..5bd79aeaf670a2370109c20493944b6b
        "agent-actions flex items-center flex-none",
 diff --git a/apps/web/src/components/HerdrMods.css b/apps/web/src/components/HerdrMods.css
 new file mode 100644
-index 0000000000000000000000000000000000000000..ff574e75fdf6dff95ff996fcdcea4bb8c397d436
+index 0000000000000000000000000000000000000000..808b77e3e5dfe6e8f834842fa44ae9bcd42f7ab4
 --- /dev/null
 +++ b/apps/web/src/components/HerdrMods.css
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,78 @@
 +.host-folder, .host-limits { color: var(--text); font-size: 13px; }
 +.host-folder { display: flex; width: 100%; gap: 7px; align-items: center; min-height: 38px; background: transparent; border: none; border-radius: 7px; padding-inline: 4px 10px; cursor: pointer; font-variant-numeric: tabular-nums; }
 +.host-children { list-style: none; margin: 0; padding: 0; }
@@ -413,7 +448,16 @@ index 0000000000000000000000000000000000000000..ff574e75fdf6dff95ff996fcdcea4bb8
 +.host-meter[data-stale] { opacity: .58; }
 +.host-meter strong { width: 28px; text-align: center; overflow-wrap: anywhere; }
 +.host-meter > span { flex: 1; min-width: 0; padding-block: 4px; text-align: center; overflow-wrap: anywhere; }
-+.host-agent-path { display: block; white-space: normal; overflow-wrap: anywhere; }
++.host-agent-path { display: block; overflow: hidden; white-space: nowrap; }
++.host-agent-path > span { display: block; width: max-content; animation: var(--path-motion, none); }
++@keyframes host-path {
++  0%, 12% { transform: translateX(0); }
++  88%, 100% { transform: translateX(var(--path-end)); }
++}
++@media (prefers-reduced-motion: reduce) {
++  .host-agent-path { overflow-x: auto; scrollbar-width: none; }
++  .host-agent-path > span { animation: none; }
++}
 +.host-counts { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 +.host-counts summary { display: flex; align-items: center; cursor: pointer; min-height: 44px; gap: 6px; }
 +.host-counts summary::-webkit-details-marker { display: none; }
@@ -571,10 +615,10 @@ index 0000000000000000000000000000000000000000..e837f1c31b98b542fc44a8b85d904908
 +});
 diff --git a/apps/web/src/components/HerdrMods.tsx b/apps/web/src/components/HerdrMods.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..66655f78c4dad66b4483d55fd155da504c8c6f9b
+index 0000000000000000000000000000000000000000..e7c00107d8ab20e2a79ee15fd0a95f70fe95495b
 --- /dev/null
 +++ b/apps/web/src/components/HerdrMods.tsx
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,212 @@
 +import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 +import { ChevronDown, ChevronRight, Folder, FolderOpen, Gauge, Star } from "lucide-react";
 +import type { HerdrMods, SpaceFolder } from "../../../../packages/protocol/herdr-mods.ts";
@@ -584,6 +628,21 @@ index 0000000000000000000000000000000000000000..66655f78c4dad66b4483d55fd155da50
 +
 +const empty: HerdrMods = { groups: [], limits: [], left: false };
 +export const Mods = createContext<HerdrMods & { favoritesOnly?: boolean; toggleFilter?: () => void; toggleFavorite?: (id: string, on: boolean) => void }>(empty);
++
++// Observe both boxes so a font, label or sidebar width change can start or stop the scroll.
++export function scrollPath(text: HTMLSpanElement | null) {
++  const slot = text?.parentElement;
++  if (!text || !slot) return;
++  const observer = new ResizeObserver(() => {
++    const overflow = text.offsetWidth - slot.clientWidth;
++    text.style.setProperty("--path-end", -overflow + "px");
++    text.style.setProperty("--path-motion", overflow > 0
++      ? `host-path ${Math.max(3, overflow / 28)}s linear infinite alternate` : "none");
++  });
++  observer.observe(slot);
++  observer.observe(text);
++  return () => observer.disconnect();
++}
 +
 +export function useHostMods(enabled: boolean) {
 +  const [favoritesOnly, setOnly] = useState(false);
