@@ -203,7 +203,12 @@ export default class AgentLimits extends View {
                 .child(div().w(6).h(1).mt(Math.max(0, half - 1)).flex_none().bg(t.border))
               : h_flex().w(lead).h(rowH).flex_none().justify_center()
                 .child(div().w(1).h_full().bg(t.border));
-          const body = isTextOnly
+          const body = r.counts
+            ? h_flex().gap(8).items_center().tooltip(r.detail ?? r.text).children(r.counts.map(c =>
+              h_flex().w(width).gap(4).items_center()
+                .child(div().min_w(0).truncate().text_size(10).text_color(t.dim).child(c.name))
+                .child(div().flex_none().text_size(11).text_color(t.foreground).child(c.value))))
+            : isTextOnly
             ? h_flex().flex_1().min_w(0).h(rowH).items_center().justify_center().tooltip(r.detail ?? r.text)
               .child(div().text_size(11).text_color(t.foreground).child(r.text))
             : h_flex().gap(8).items_center().children(

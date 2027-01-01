@@ -1,5 +1,5 @@
 // Derived from the Herdr App agents mod (Apache License 2.0, Herdr).
-// Changes: mark agents in favorite spaces and keep the mod's own sort menu.
+// Changes: show space paths, mark favorites and keep the mod's own sort menu.
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 
 import { View, div, image, svg } from "gpui-kit";
@@ -81,6 +81,30 @@ function duration(ms) {
 function icon(p, size, color) {
   if (!p?.icon) return null;
   return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
+}
+
+// Match the Spaces tree, including folded groups. IDs already include the machine.
+function spacePaths(snapshot) {
+  const groups = shared("space-groups")?.groups ?? [];
+  const byId = new Map(groups.map(g => [g.id, g]));
+  const parent = new Map();
+  for (const group of groups) for (const id of group.spaces ?? []) parent.set(id, group);
+  return new Map(snapshot.map(s => {
+    const parts = [s.name];
+    const seen = new Set();
+    for (let g = parent.get(s.id); g && !seen.has(g.id); g = byId.get(g.parent)) {
+      seen.add(g.id);
+      parts.unshift(g.name);
+    }
+    return [s.id, parts.join(" / ")];
+  }));
+}
+
+function caption(t, name, paths, color) {
+  return v_flex().flex_1().min_w(0).justify_center()
+    .child(div().truncate().text_size(12.5).line_height(1.1).text_color(color).child(name))
+    .children(paths.map(path => div().truncate().text_ellipsis_middle()
+      .text_size(10.5).line_height(1.1).text_color(t.muted).child(path)));
 }
 
 export default class Agents extends View {
@@ -184,8 +208,9 @@ export default class Agents extends View {
     });
   }
 
-  subRow(t, s, shown, compact) {
+  subRow(t, s, shown, compact, paths) {
     const k = s.t;
+    const name = k.name || k.template || k.program?.name || k.address;
     const st = kidStatus(k, this.listed);
     const pic = icon(k.program, 14, t.foreground);
     const on = k.address === shown;
@@ -194,7 +219,8 @@ export default class Agents extends View {
       .pl(39)
       .pr(8)
       .rounded(8)
-      .h(26)
+      .h(paths.length ? 34 + (paths.length - 1) * 13 : 26)
+      .tooltip([name, ...paths].join("\n"))
       .flex_none()
       .gap(0)
       .items_center()
@@ -206,7 +232,7 @@ export default class Agents extends View {
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
-      .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address))
+      .child(caption(t, name, paths, on ? t.foreground : t.muted))
       .child(this.status(t, { status: st }, compact));
   }
 
@@ -231,6 +257,26 @@ export default class Agents extends View {
     const multipleMachines = new Set(list.map(a => a.address.includes("/") ? a.address.split("/")[0] : "")).size > 1;
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
+    const snapshot = spaces();
+    const names = spacePaths(snapshot);
+    const locations = new Map(list.map(a => [a.address, names.get(a.space) || a.space_name]));
+    const owners = new Map();
+    for (const k of all) {
+      const prefix = k.address.slice(0, k.address.lastIndexOf("/") + 1);
+      const id = k.labels?.["herdr.space"];
+      if (id && !locations.get(k.address)) locations.set(k.address, names.get(prefix + id) || names.get(id) || id);
+      const owner = k.labels?.["orch.owner"];
+      if (owner && k.labels["orch.tool"]) owners.set(k.address, prefix + owner);
+    }
+    // Only a child without its own space inherits its parent's, in tree order.
+    const location = k => {
+      const space = locations.get(k.address) || locations.get(k.parent);
+      if (space) locations.set(k.address, space);
+      const caller = locations.get(owners.get(k.address));
+      const paths = space ? [space] : [];
+      if (caller && caller !== space) paths.push("from " + caller);
+      return paths;
+    };
     this.migratePins(all);
     const shown = focused()?.agent;
     const now = Date.now();
@@ -256,7 +302,7 @@ export default class Agents extends View {
       const subs = collapsed ? [] : this.tree(all, a.address);
       const r = row(a, i, subs);
       if (this.folded.has(a.address)) return [r];
-      return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority))];
+      return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority, location(s.t)))];
     };
 
     // The fold chevron; folded, the count too, colored by the most urgent one.
@@ -285,12 +331,9 @@ export default class Agents extends View {
         .when(!open, (el) => el.child(String(subs.length)));
     };
 
-    // A row reads "space \u00b7 detail": the detail is a tab someone named or the
-    // agent's own title, never an automatic tab number unless two rows would
-    // otherwise read the same.
     // Read the pane snapshot once: every host read copies the whole list into JS.
     const leads = leadPanes(panes());
-    const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
+    const tabs = new Map(snapshot.flatMap(s => s.tabs).map(tab => [tab.id, tab]));
     const labels = new Map(list.map(a => {
       const tab = tabs.get(a.tab);
       const many = tabCounts.get(a.tab) > 1;
@@ -306,13 +349,16 @@ export default class Agents extends View {
 
     const row = (a, i, subs = []) => {
       const pic = icon(a.program, 16, t.foreground);
-      const more = detail.get(a.address);
+      const paths = location(a);
+      const name = detail.get(a.address) || a.program?.name || label(a) || a.address;
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
+      const tip = [machine, name, ...paths].filter(Boolean).join("\n");
       if (collapsed) {
         return h_flex()
           .id(`ag-${a.address}`)
           .h(26)
+          .tooltip(tip)
           .mx(6)
           .px(2)
           .rounded(6)
@@ -345,14 +391,10 @@ export default class Agents extends View {
           cx.notify();
         })
         .child(svg(`mods/workspace-chrome/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
-      // Under a space header the space goes without saying; an automatic tab number says nothing.
-      // Without a space header above (priority, pinned) the row names its space.
-      const full = byPriority || isPinned;
-      const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
       return h_flex()
         .id(`ag-${a.address}`)
         .px(8)
-        .h(30)
+        .h(paths.length ? 36 + (paths.length - 1) * 13 : 30)
         .flex_none()
         .rounded(8)
         .items_center()
@@ -373,10 +415,9 @@ export default class Agents extends View {
             cx.notify();
           })).child(pic)))
         .child(h_flex().id("agent-title-" + a.address).flex_1().min_w(0).gap(5).items_center()
-          .tooltip([machine, a.space_name, more].filter(Boolean).join(" · "))
+          .tooltip(tip)
           .when(stars.has(a.space), el => el.child(svg("mods/agent-favorites/star.svg").size(11).flex_none().text_color("#d9a441")))
-          .child(div().min_w(0).max_w(full && more ? (multipleMachines ? 120 : 165) : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))
-          .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`))))
+          .child(caption(t, name, paths, idle ? t.muted : t.foreground)))
         .when(multipleMachines && Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
         .when(this.hovered === a.address, el => el.child(pin))
@@ -391,7 +432,7 @@ export default class Agents extends View {
       const r = rankOf(a) || RANK.idle;
       const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
       if (groups.at(-1)?.id === id) groups.at(-1).members.push(a);
-      else groups.push({ id, label: byPriority ? SECTION[r] : a.space_name || "", status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
+      else groups.push({ id, label: byPriority ? SECTION[r] : names.get(a.space) || a.space_name || "", status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
     }
 
     // A group's header; it folds the group. Folded, it says how many and the most urgent state.

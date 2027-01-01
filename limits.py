@@ -538,14 +538,17 @@ def _antigravity_agy_rows(settings, now):
     return cached.get("rows") or [], cached.get("seen"), cached.get("error")
 
 
-def _antigravity_flow_row(settings, now):
+def _flow_credits(settings, now):
     argv = settings.get("flow_command") if isinstance(settings, dict) else None
     if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv):
-        return None, None, None
+        return {}
     path = CACHE / "limits" / "antigravity-flow.json"
     cached = _read_cache(path)
+    source = hashlib.sha256(json.dumps(argv).encode()).hexdigest()
+    if cached.get("source") != source:
+        cached = {}
     want_budget = settings.get("flow_budget")
-    if not cached.get("row") or cached.get("budget") != want_budget or now - cached.get("attempted", 0) >= FLOW_EVERY:
+    if "attempted" not in cached or cached.get("budget") != want_budget or now - cached["attempted"] >= FLOW_EVERY:
         env = {**os.environ, "GFLOW_CLI_BROWSER_VISIBILITY": "headless", "GFLOW_CLI_HEADLESS": "true"}
         try:
             result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, env=env)
@@ -574,13 +577,75 @@ def _antigravity_flow_row(settings, now):
                 row = {"label": "Flow", "windows": [win]}
             else:
                 row = {"label": "Flow", "windows": [], "text": f"{spaced} credits", "detail": f"Flow balance: {spaced} credits"}
-            cached = {"seen": now, "row": row, "error": None}
+            cached = {"seen": now, "row": row, "error": None, "balance": spaced}
         except Exception as e:
             cached["error"] = f"Flow credits: {e}"
         cached["attempted"] = now
+        cached["source"] = source
         cached["budget"] = want_budget
         _write_cache(path, cached)
-    return cached.get("row"), cached.get("seen"), cached.get("error")
+    return cached
+
+
+def _flow_images(argv, now):
+    """Read active local generation windows independently of the browser profile."""
+    if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv):
+        return None, "Invalid Flow image command"
+    path = CACHE / "limits" / "antigravity-images.json"
+    cached = _read_cache(path)
+    source = hashlib.sha256(json.dumps(argv).encode()).hexdigest()
+    if cached.get("source") != source or now >= cached.get("refresh", 0):
+        cached = {"source": source, "refresh": now + 60}
+        try:
+            result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                    timeout=5, check=True, env={**os.environ, "GFLOW_CLI_UPDATE_CHECK": "0"})
+            windows = json.loads(result.stdout)["windows"]
+            if not isinstance(windows, list):
+                raise ValueError()
+            pools = []
+            for item in windows:
+                name, count = item["pool"], item["images"]
+                reset = datetime.fromisoformat(item["resets_at"])
+                if not isinstance(name, str) or not name.strip() or type(count) is not int or count < 0 or reset.tzinfo is None:
+                    raise ValueError()
+                if reset.timestamp() > now:
+                    pools.append({"name": name, "images": count, "reset": reset.timestamp()})
+                    cached["refresh"] = min(cached["refresh"], reset.timestamp())
+            cached["pools"] = pools
+        except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError, OverflowError):
+            cached["error"] = "Flow image usage unavailable"
+        _write_cache(path, cached)
+    return cached.get("pools"), cached.get("error")
+
+
+def _antigravity_flow_row(settings, now):
+    credits = _flow_credits(settings, now)
+    row, seen, error = credits.get("row"), credits.get("seen"), credits.get("error")
+    if not isinstance(settings, dict) or "flow_image_command" not in settings:
+        return row, seen, error
+
+    pools, image_error = _flow_images(settings["flow_image_command"], now)
+    balance = credits.get("balance", "?")
+    video = f"{balance} left" if row else "?"
+    video_tip = "Video credits unavailable"
+    if row:
+        video_tip = row["windows"][0]["detail"] if row["windows"] else row["detail"]
+        if error:
+            video += "*"
+            video_tip += " (last known balance)"
+    images = f"{sum(p['images'] for p in pools)} used" if pools is not None else "?"
+    detail = [video_tip, image_error or "Images used in active 24h windows (local gflow only, estimated resets)"]
+    for pool in pools or []:
+        reset = datetime.fromtimestamp(pool["reset"]).astimezone().strftime("%H:%M %Z")
+        detail.append(f'{pool["name"]}: {pool["images"]} used, resets ~{reset}')
+    # https://support.google.com/flow/answer/16729550
+    detail.extend(["Daily caps (Free / Plus & Pro / Ultra)",
+                   "NB3 1K: 20 / 150 / 600  ·  2K: unavailable / 75 / 300 (gflow combines both)",
+                   "NB2.1 & 2 Lite: 400 / 1000 / 1000 shared"])
+    row = {"label": "Flow", "windows": [], "text": f"Video {video} · Images {images} (24h)",
+           "counts": [{"name": "video", "value": video}, {"name": "images 24h", "value": images}],
+           "detail": "\n".join(detail)}
+    return row, seen, "; ".join(e for e in (error, image_error) if e) or None
 
 
 def antigravity(settings, now):
@@ -623,7 +688,7 @@ def antigravity(settings, now):
     flat = [w for r in all_rows for w in r["windows"]]
     errors = [e for e in (agy_err, flow_err) if e]
     seen_vals = [s for s in (agy_seen, flow_seen) if s]
-    if not flat:
+    if not all_rows:
         return None, "; ".join(errors) if errors else "configure [limits.antigravity]"
     return {"seen": max(seen_vals) if seen_vals else now, "windows": flat, "rows": all_rows}, ("; ".join(errors) if errors else None)
 
@@ -671,6 +736,8 @@ def collect(now=None, agents_override=None):
                     nr = {"label": r.get("label", ""), "windows": rw}
                     if r.get("text"):
                         nr["text"] = r["text"]
+                    if r.get("counts"):
+                        nr["counts"] = r["counts"]
                     if r.get("detail"):
                         nr["detail"] = r["detail"]
                     norm_rows.append(nr)

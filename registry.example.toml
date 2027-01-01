@@ -64,4 +64,5 @@ show = "used"
 # or supply a custom `command` reader (see concepts/herdr-app-mods.md).
 # [limits.antigravity]
 # flow_command = ["/absolute/path/to/gflow", "credits", "user", "--profile", "default", "--json"]
+# flow_image_command = ["/absolute/path/to/gflow", "data", "usage", "--profile", "default", "--json"]
 # flow_budget = 25000

@@ -64,9 +64,9 @@ With one usage window, its bar spans the first two usage columns.
 
 Antigravity is opt-in. With `[limits] agents = ["codex", "antigravity"]` and no custom `command`,
 `limits.py` runs `agy usage --json` (cached for 60 s) and renders a single Antigravity block with
-grouped sub-rows (`Gem` for Gemini 5h/7d, `3P` for Claude/GPT 5h/7d). Optionally add `flow_command`
-(cached for 300 s, headless env set) and `flow_budget` to show a `Flow` credits bar inside the same
-Antigravity block with remaining credits in the tooltip:
+grouped sub-rows (`Gem` for Gemini 5h/7d, `3P` for Claude/GPT 5h/7d). To add Flow, use the same profile for both commands.
+The first reads video credits headlessly every 300 seconds. The second reads the local gflow
+catalog every minute and at a quota reset.
 
 ```toml
 [limits]
@@ -74,8 +74,16 @@ agents = ["codex", "antigravity"]
 
 [limits.antigravity]
 flow_command = ["/absolute/path/to/gflow", "credits", "user", "--profile", "default", "--json"]
-flow_budget = 25000
+flow_image_command = ["/absolute/path/to/gflow", "data", "usage", "--profile", "default", "--json"]
 ```
+
+Flow shows video credits left and images used across active 24-hour model windows.
+Hover over the counts for usage and estimated resets by pool and
+[Google's daily caps by plan](https://support.google.com/flow/answer/16729550).
+Local counts miss generations in the browser and on other machines. gflow combines Nano Banana 3
+1K and 2K even though each has a separate quota. A star marks a cached balance after a failed
+refresh. A question mark means unavailable. Omit `flow_image_command` to keep the original
+balance or the credits bar with `flow_budget`.
 
 A custom `[limits.antigravity] command = [...]` override is still supported (10 s timeout, printing
 `{"quotas":[{"model":"Example","remaining_percent":70,"reset_at":"2026-12-01T12:00:00Z"}]}`).
@@ -139,7 +147,10 @@ Run `node tests/space-picker.mjs` and `bash tests/remember-cwd.sh` from the repo
 
 ## Favorite spaces
 
-Right-click a space and choose **Add to favorites** or **Remove from favorites**. The star in the Spaces header filters the existing tree and keeps the parent folders visible. Click again to return to the full tree. Agents still shows all agents with their space names and a small star for favorite spaces. The machine name appears when agents span multiple machines. Pinning is independent.
+Right-click a space and choose **Add to favorites** or **Remove from favorites**. The star in the Spaces header filters the existing tree and keeps the parent folders visible. Click again to return to the full tree. Agents shows the full group path below each title, including pinned and nested agents.
+For example, `Work / Alpha / common` stays distinct from `Work / Beta / common` when groups fold.
+Hover for the full path in a narrow sidebar. A Kit worker in a different space also shows the
+caller's path when known. Children without a space inherit the parent's path. A small star marks favorites. The machine name appears when agents span multiple machines. Pinning is independent.
 
 Herdr App and Ovis share `space-favorites.json` in the Herdr App home directory. It stores space IDs including the machine prefix where applicable. Closing an agent leaves the space starred. On upgrade, star the spaces you want to keep. The old `kit.favorite` terminal labels are ignored.
 

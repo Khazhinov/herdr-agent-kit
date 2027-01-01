@@ -545,7 +545,8 @@ class Limits(unittest.TestCase):
 
     @unittest.skipUnless(limits.shutil.which("node"), "Node is needed for the mod locale regression")
     def test_mod_reset_locale_and_layout(self):
-        limits.subprocess.run(["node", "tests/agent-limits.mjs"], cwd=limits.HUB, check=True)
+        for script in ("agent-limits", "agent-favorites"):
+            limits.subprocess.run(["node", f"tests/{script}.mjs"], cwd=limits.HUB, check=True)
 
     @unittest.skipUnless(limits.shutil.which("node"), "Node is needed to execute the mod tooltip regression")
     def test_kimi_monthly_tooltip_hides_breakdown_after_reset(self):
@@ -684,6 +685,45 @@ console.log(JSON.stringify(input.windows.map((window) => {
             {"name": "Another", "used": 60.0, "resets_at": 7200, "reset": False},
         ])
         self.assertEqual(command.call_args.args[0], ["quota-reader"])
+
+    def test_flow_counts_use_separate_windows_and_caches(self):
+        self.reg.write_text('[limits.antigravity]\nflow_command = ["credits"]\nflow_image_command = ["usage"]\n')
+        pools = [{"pool": "Pool A", "images": 4, "resets_at": "1970-01-01T00:17:00Z"},
+                 {"pool": "Pool B", "images": 3, "resets_at": "1970-01-01T00:20:00Z"}]
+
+        def fake_run(argv, **kwargs):
+            data = {"credits": 1500} if argv == ["credits"] else {"windows": pools}
+            return limits.subprocess.CompletedProcess(argv, 0, json.dumps(data), "")
+
+        def flow(now):
+            return limits.collect(now=now, agents_override=["antigravity"])["agents"][0]["rows"][0]
+
+        with mock.patch.object(limits, "CACHE", self.tmp), \
+                mock.patch.object(limits, "_antigravity_agy_rows", return_value=([], None, "offline")), \
+                mock.patch.object(limits.subprocess, "run", side_effect=fake_run) as run:
+            row = flow(1000)
+            self.assertEqual([c["value"] for c in row["counts"]], ["1 500 left", "7 used"])
+            self.assertIn("Pool A: 4 used", row["detail"])
+            self.assertIn("Pool B: 3 used", row["detail"])
+            self.assertEqual(flow(1010), row)
+            self.assertEqual(run.call_count, 2)
+            self.assertIn("Images 3 used", flow(1020)["text"])
+            self.assertEqual(run.call_count, 3)
+            self.assertIn("Images 0 used", flow(1200)["text"])
+            run.side_effect = limits.subprocess.TimeoutExpired("usage", 5)
+            self.assertEqual(flow(1261)["text"], "Video 1 500 left · Images ? (24h)")
+            self.assertIn("1 500 left*", flow(1301)["text"])
+
+    def test_flow_usage_unavailable_is_not_zero(self):
+        cfg = {"flow_image_command": ["usage"]}
+        for invalid in (None, [{"pool": "A", "images": -1, "resets_at": "2030-01-01T12:00:00Z"}],
+                        [{"pool": "B", "images": True, "resets_at": "2030-01-01T12:00:00Z"}]):
+            reply = limits.subprocess.CompletedProcess([], 0, json.dumps({"windows": invalid}), "")
+            with mock.patch.object(limits, "CACHE", self.tmp / str(id(invalid))), \
+                    mock.patch.object(limits.subprocess, "run", return_value=reply):
+                row, _, error = limits._antigravity_flow_row(cfg, 1000)
+                self.assertIn("unavailable", error)
+                self.assertEqual(row["counts"][1]["value"], "?")
 
     def test_antigravity_builtin_agy_and_flow_rows(self):
         self.reg.write_text(
