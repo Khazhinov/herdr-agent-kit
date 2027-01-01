@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.5 - 2027-01-01
+
+- Keep the Ovis limits toggle available on touch screens wider than 768 px, including phones in landscape. Tap the Limits heading to hide the panel and the gauge to bring it back. Preserve the choice across rotation and reload.
+
 ## 0.2.4 - 2027-01-01
 
 - Show the full folder path for agents in Herdr App and Ovis. Kit workers also show the caller's path when it is available in another space.
